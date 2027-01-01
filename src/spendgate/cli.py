@@ -12,7 +12,7 @@ from typing import Any
 from spendgate.config import example_config, load_config
 from spendgate.engine import GateError, SpendGate
 from spendgate.identity import hash_token, new_token
-from spendgate.log import log_path, receipt_chain_path, write_receipt_chain
+from spendgate.log import log_path, receipt_chain_path, stop_fallback_path, write_receipt_chain
 from spendgate.verify import verify_log, verify_receipt_chain
 
 EXIT_GO = 0
@@ -20,6 +20,7 @@ EXIT_ASK = 10
 EXIT_STOP = 20
 EXIT_USAGE = 2
 EXIT_VERIFY_FAIL = 1
+EXIT_STOP_LOG_DAMAGED = 21
 
 TOKEN_FILE = "identity-tokens.json"
 
@@ -186,6 +187,10 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 path = Path(args.path) if args.path else log_path(Path(args.state_dir))
                 errors = verify_log(path)
+                fallback = stop_fallback_path(Path(args.state_dir))
+                if args.path is None and fallback.exists():
+                    fallback_errors = verify_log(fallback)
+                    errors = list(errors) + [f"fallback stop record: {item}" for item in fallback_errors]
             if errors:
                 _print({"result": "FAIL", "errors": errors})
                 return EXIT_VERIFY_FAIL
@@ -218,7 +223,12 @@ def main(argv: list[str] | None = None) -> int:
             proxy.serve()
             return EXIT_GO
 
-        gate = _gate(args)
+        if args.command == "stop":
+            # Do not recreate a missing decision log before STOP. Stop never depends on the log.
+            gate = SpendGate(args.config, args.state_dir)
+            gate.state_dir.mkdir(parents=True, exist_ok=True)
+        else:
+            gate = _gate(args)
 
         if args.command == "check":
             decision = gate.check(
@@ -270,6 +280,9 @@ def main(argv: list[str] | None = None) -> int:
                 claimed_origin=args.claimed_origin,
             )
             _print(decision.to_dict())
+            if decision.warning:
+                print(decision.warning, file=sys.stderr)
+                return EXIT_STOP_LOG_DAMAGED
             return EXIT_GO
 
         if args.command == "restart":

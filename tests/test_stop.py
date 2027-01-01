@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
 
+from spendgate.cli import EXIT_GO, EXIT_STOP, EXIT_STOP_LOG_DAMAGED, main
 from spendgate.engine import GateError
-from spendgate.log import log_path, read_records
-from tests.helpers import make_gate
+from spendgate.log import log_path, read_records, stop_fallback_path
+from spendgate.verify import verify_log
+from tests.helpers import make_gate, write_config
 
 
 class StopTests(unittest.TestCase):
@@ -95,6 +99,122 @@ class StopTests(unittest.TestCase):
         gate, _ = make_gate(self.root)
         with self.assertRaises(GateError):
             gate.stop("stranger")
+
+    def _assert_stopped_despite_log_damage(self, gate) -> None:
+        decision = gate.stop("owner")
+        self.assertEqual(decision.verdict, "STOP")
+        self.assertEqual(decision.decision, "stopped")
+        self.assertEqual(decision.reason_code, "stop_engaged")
+        self.assertIsNotNone(decision.warning)
+        self.assertIn("fallback stop record", decision.warning or "")
+        blocked = gate.check("buyer", "pay", 100, "USD", "office-supplies")
+        self.assertEqual(blocked.verdict, "STOP")
+        self.assertNotEqual(blocked.verdict, "GO")
+        fallback = stop_fallback_path(self.root / "state")
+        self.assertTrue(fallback.exists())
+        self.assertEqual(verify_log(fallback), [])
+        records = read_records(fallback)
+        self.assertEqual(records[-1]["decision"], "stopped")
+        self.assertEqual(records[-1]["actor_id"], "owner")
+        self.assertEqual(records[-1]["channel"], "stop_fallback")
+        with self.assertRaises(Exception) as caught:
+            gate.restart("owner")
+        self.assertIn("log", str(caught.exception).lower())
+        still_blocked = gate.check("buyer", "pay", 100, "USD", "office-supplies")
+        self.assertEqual(still_blocked.verdict, "STOP")
+
+    def test_stop_with_corrupted_log(self) -> None:
+        gate, _ = make_gate(self.root)
+        gate.check("buyer", "pay", 100, "USD", "office-supplies")
+        path = log_path(self.root / "state")
+        lines = path.read_text(encoding="utf-8").splitlines()
+        record = json.loads(lines[0])
+        record["amount_minor"] = 1
+        path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        self._assert_stopped_despite_log_damage(gate)
+        state = json.loads((self.root / "state" / "state.json").read_text(encoding="utf-8"))
+        self.assertIsNotNone(state.get("global_stop"))
+
+    def test_stop_with_missing_log(self) -> None:
+        gate, _ = make_gate(self.root)
+        gate.check("buyer", "pay", 100, "USD", "office-supplies")
+        log_path(self.root / "state").unlink()
+        self._assert_stopped_despite_log_damage(gate)
+        self.assertFalse(log_path(self.root / "state").exists())
+
+    def test_stop_with_read_only_log(self) -> None:
+        gate, _ = make_gate(self.root)
+        gate.check("buyer", "pay", 100, "USD", "office-supplies")
+        path = log_path(self.root / "state")
+        os.chmod(path, stat.S_IREAD)
+        try:
+            decision = gate.stop("owner")
+            self.assertEqual(decision.verdict, "STOP")
+            self.assertIsNotNone(decision.warning)
+            blocked = gate.check("buyer", "pay", 100, "USD", "office-supplies")
+            self.assertEqual(blocked.verdict, "STOP")
+            fallback = stop_fallback_path(self.root / "state")
+            self.assertTrue(fallback.exists())
+            self.assertEqual(verify_log(fallback), [])
+            state = json.loads((self.root / "state" / "state.json").read_text(encoding="utf-8"))
+            self.assertIsNotNone(state.get("global_stop"))
+            restarted_blocked = gate.check("buyer", "pay", 10, "USD", "office-supplies")
+            self.assertEqual(restarted_blocked.verdict, "STOP")
+            with self.assertRaises(Exception) as caught:
+                gate.restart("owner")
+            self.assertIn("review", str(caught.exception).lower())
+        finally:
+            os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+
+    def test_stop_with_truncated_chain(self) -> None:
+        gate, _ = make_gate(self.root)
+        gate.check("buyer", "pay", 100, "USD", "office-supplies")
+        gate.check("buyer", "pay", 50, "USD", "office-supplies")
+        path = log_path(self.root / "state")
+        lines = path.read_text(encoding="utf-8").splitlines()
+        self.assertGreaterEqual(len(lines), 2)
+        path.write_text(lines[0] + "\n" + lines[1][:24], encoding="utf-8")
+        self.assertTrue(verify_log(path))
+        self._assert_stopped_despite_log_damage(gate)
+
+    def test_healthy_stop_still_writes_the_decision_log(self) -> None:
+        gate, _ = make_gate(self.root)
+        decision = gate.stop("owner")
+        self.assertIsNone(decision.warning)
+        records = read_records(log_path(self.root / "state"))
+        self.assertEqual(records[-1]["decision"], "stopped")
+        self.assertFalse(stop_fallback_path(self.root / "state").exists())
+
+    def test_restart_blocked_when_log_is_damaged(self) -> None:
+        gate, _ = make_gate(self.root)
+        gate.stop("owner")
+        path = log_path(self.root / "state")
+        path.write_text(path.read_text(encoding="utf-8") + "{not-json\n", encoding="utf-8")
+        with self.assertRaises(Exception):
+            gate.restart("owner")
+        blocked = gate.check("buyer", "pay", 100, "USD", "office-supplies")
+        self.assertEqual(blocked.verdict, "STOP")
+
+    def test_cli_stop_with_damaged_log_halts_and_returns_distinct_status(self) -> None:
+        config = self.root / "spendgate.json"
+        state = self.root / "state"
+        write_config(config)
+        common = ["--config", str(config), "--state-dir", str(state)]
+        self.assertEqual(
+            main(["check", *common, "--agent", "buyer", "--action", "pay", "--amount-minor", "100", "--currency", "USD", "--payee", "office-supplies"]),
+            EXIT_GO,
+        )
+        path = log_path(state)
+        path.write_text(path.read_text(encoding="utf-8") + "{broken\n", encoding="utf-8")
+        self.assertEqual(main(["stop", *common, "--by", "owner"]), EXIT_STOP_LOG_DAMAGED)
+        payload = json.loads((state / "state.json").read_text(encoding="utf-8"))
+        self.assertIsNotNone(payload.get("global_stop"))
+        self.assertEqual(
+            main(["check", *common, "--agent", "buyer", "--action", "pay", "--amount-minor", "10", "--currency", "USD", "--payee", "office-supplies"]),
+            EXIT_STOP,
+        )
+        self.assertTrue(stop_fallback_path(state).exists())
+        self.assertEqual(main(["restart", *common, "--by", "owner"]), EXIT_STOP)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ from spendgate.secrets import reject_sensitive_fields
 SCHEMA_VERSION = "0.1"
 LOG_NAME = "decisions.jsonl"
 RECEIPT_CHAIN_NAME = "receipts.json"
+STOP_FALLBACK_NAME = "stop-fallback.jsonl"
 RECORDKEEPING_NOTE = (
     "SHA-256 hash-chained tamper-evident receipts, "
     "not a SEC Rule 17a-4 compliant recordkeeping archive."
@@ -55,6 +56,10 @@ def log_path(state_dir: Path) -> Path:
 
 def receipt_chain_path(state_dir: Path) -> Path:
     return state_dir / RECEIPT_CHAIN_NAME
+
+
+def stop_fallback_path(state_dir: Path) -> Path:
+    return state_dir / STOP_FALLBACK_NAME
 
 
 def read_records(path: Path) -> list[dict[str, Any]]:

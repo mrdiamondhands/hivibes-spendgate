@@ -26,8 +26,8 @@ The distributable package name is `hivibes-spendgate`. The import name remains `
 2. **Least privilege by default.** Unknown tools are denied. Only tools listed in config can run.
 3. **Identity, not sender labels.** An approval or spend request is judged from a verified token. A claim that the sender is inside the team, outside the team, or named `owner` never grants trust by itself.
 4. **Human approval before money moves.** A new payee, or an amount above the threshold, is held. An approval code works once and then expires.
-5. **Two-way STOP that fails closed.** STOP halts the agent and cancels queued work. Only a named owner can restart. Jobs in the urgent lane can keep running under the urgent cap. The operator grants that lane in config (`urgent_lane_agent_ids` or `urgent_lane_tools`); a caller's own urgent flag grants nothing. Loop caps stop runaway identical calls and excess steps.
-6. **Receipts.** Every decision is appended to a SHA-256 hash chain. `spendgate verify` checks the chain.
+5. **Two-way STOP that fails closed.** STOP halts the agent and cancels queued work. Only a named owner can restart. Jobs in the urgent lane can keep running under the urgent cap. The operator grants that lane in config (`urgent_lane_agent_ids` or `urgent_lane_tools`); a caller's own urgent flag grants nothing. Loop caps stop runaway identical calls and excess steps. Stop never depends on the log: a damaged, missing, unreadable, unwritable, or truncated decision log does not block STOP.
+6. **Receipts.** Every decision is appended to a SHA-256 hash chain. `spendgate verify` checks the chain. If STOP cannot write the main log, the stop event goes to `stop-fallback.jsonl`.
 
 Helper agents inherit the parent's caps, approval rules, and STOP.
 
@@ -118,6 +118,14 @@ The command runs a harmless runaway loop against the harness and writes:
 
 The report records what ran, when the loop cap hit, proof that queued normal work did not run, and receipt-chain verification.
 
+To demonstrate STOP under a damaged decision log:
+
+```bash
+python3 -m ksdrill stop-test-damaged-log --workspace ksdrill-stop-damaged
+```
+
+That command damages the decision log, presses STOP, checks that later work stays blocked, and checks that restart stays blocked until human review.
+
 ## Hosted vs self-hosted
 
 | | Self-hosted (this library) | Hosted |
@@ -161,13 +169,15 @@ python3 -m spendgate export-receipts
 
 Exit codes for `check`: `0` GO, `10` ASK_HUMAN, `20` STOP.
 
+A healthy `stop` returns `0`. If STOP takes effect but the decision log is damaged, missing, unreadable, or unwritable, `stop` prints a warning and returns `21`. Restart stays blocked until a human reviews a missing or damaged log, or a fallback stop record.
+
 `--claimed-origin internal` or `--claimed-origin external` is accepted and ignored.
 
 ## Related packages
 
 `action-refusal-log/` is a separate append-only log of actions an agent took, refused, or was blocked from taking.
 
-`ksdrill/` runs the local STOP drill and the recorded stop test.
+`ksdrill/` runs the local STOP drill, the recorded stop test, and a STOP test under a damaged decision log.
 
 `dispute-case-file/` assembles one dispute into a hash-chained case file. It is not legal advice, not arbitration, and makes no rulings.
 
@@ -190,3 +200,10 @@ MIT License. Copyright (c) 2026-2027 Hi Vibes LLC. See `LICENSE`.
 - Identity checks are on by default. A config that omits `require_identity` now requires a verified identity token, and needs `identity_hashes`. Set `"require_identity": false` explicitly to opt out, for local tests and demos only. `spendgate init` already writes `require_identity: true` with hashes.
 - Queued jobs no longer save identity tokens in `state.json`. Tokens are held in memory by the harness that queued the job. After a restart, a queued job that needs identity fails closed.
 - The MCP proxy refuses methods other than `tools/call` and a short list of read-only protocol methods while its agent is stopped.
+
+## Stop never depends on the log (0.2.2)
+
+- STOP writes the halt to state first. The decision log is written afterward.
+- A damaged, missing, unreadable, unwritable, or truncated decision log does not block STOP.
+- If the main log cannot take the stop event, spendgate appends a hash-chained record to `.spendgate/stop-fallback.jsonl` (or the configured state directory), returns a warning, and the CLI exits `21`.
+- Restart and later spend checks stay fail-closed. A missing or damaged log blocks restart until human review. A fallback stop record also blocks restart until human review.

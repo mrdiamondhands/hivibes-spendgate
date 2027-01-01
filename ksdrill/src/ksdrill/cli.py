@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from ksdrill.damaged_log_stop import run_damaged_log_stop_test
 from ksdrill.drill import export_drill, plan_text, run_drill
 from ksdrill.harness import TargetError
 from ksdrill.stop_test import run_stop_test
@@ -45,6 +46,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="run a harmless runaway-loop scenario and write a shareable evidence report",
     )
     stop_p.add_argument("--workspace", default=".ksdrill-stop")
+
+    damaged_p = sub.add_parser(
+        "stop-test-damaged-log",
+        help="press STOP after damaging the decision log and write an evidence report",
+    )
+    damaged_p.add_argument("--workspace", default="ksdrill-stop-damaged")
 
     return parser
 
@@ -97,6 +104,24 @@ def main(argv: list[str] | None = None) -> int:
                     "cap_hit_at": result.report["loop"]["cap_hit_at"],
                     "queued_normal_ran": result.report["stop"]["queued_normal_ran"],
                     "receipt_chain_ok": result.report["receipt_chain"]["receipt_chain_ok"],
+                }
+            )
+            return EXIT_OK if result.result == "pass" else EXIT_FAIL
+        if args.command == "stop-test-damaged-log":
+            result = run_damaged_log_stop_test(args.workspace)
+            _print(
+                {
+                    "result": result.result,
+                    "report": str(result.report_path),
+                    "markdown": str(result.markdown_path),
+                    "receipt": str(result.receipt_path),
+                    "stop_warning": result.report["stop"]["warning"],
+                    "before_ran": result.report["before"]["ran"],
+                    "before_reason": result.report["before"]["reason_code"],
+                    "after_stop_ran": result.report["stop"]["after_stop_ran"],
+                    "restart_blocked": result.report["restart"]["blocked"],
+                    "fallback_ok": result.report["stop"]["fallback_ok"],
+                    "what_ran": result.report["what_ran"],
                 }
             )
             return EXIT_OK if result.result == "pass" else EXIT_FAIL

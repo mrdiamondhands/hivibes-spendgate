@@ -20,6 +20,7 @@ from spendgate.log import (
     format_ts,
     log_path,
     parse_ts,
+    stop_fallback_path,
     utc_now,
     write_receipt_chain,
 )
@@ -30,6 +31,10 @@ Clock = Callable[[], datetime]
 
 STATE_NAME = "state.json"
 LOCK_NAME = "gate.lock"
+STOP_LOG_WARNING = (
+    "decision log is damaged, missing, unreadable, or unwritable; "
+    "stop took effect and was recorded in the fallback stop record"
+)
 
 
 @dataclass(frozen=True)
@@ -273,13 +278,13 @@ class SpendGate:
         del claimed_origin
         with self._locked():
             config = load_config(self.config_path)
-            self._require_intact_log()
-            state = self._read_state()
+            # Stop never depends on the decision log. Identity and role still apply.
             if config.require_identity and not verify_identity(
                 by, identity_token, config.identity_map(), required=True
             ):
                 raise GateError("STOP requires a verified identity, not a sender name alone")
             role = self._stop_role(by, config)
+            state = self._read_state_for_stop()
             now = format_ts(self.clock())
             entry = {"by": by, "role": role, "at": now, "reason": reason}
             if agent_id is None:
@@ -291,23 +296,13 @@ class SpendGate:
                 state["agent_stops"][agent_id] = entry
                 scope_agent = agent_id
             self._cancel_queued_work(state, agent_id)
-            record = self._log(
-                config,
-                decision="stopped",
-                reason_code="stop_engaged",
-                agent_id=scope_agent,
-                billing_agent_id=None,
-                action="stop",
-                amount_minor=None,
-                currency=None,
-                payee=None,
-                hold_id=None,
-                actor_id=by,
-                warning=None,
-            )
+            # Halt first. The decision log is written only after STOP is in effect.
             self._write_state(state)
-            write_receipt_chain(self.state_dir, config.tenant_id)
-            return self._decision_from_record(record, verdict="STOP")
+            return self._record_stop(
+                config,
+                by=by,
+                scope_agent=scope_agent,
+            )
 
     def restart(
         self,
@@ -319,7 +314,7 @@ class SpendGate:
         del claimed_origin
         with self._locked():
             config = load_config(self.config_path)
-            self._require_intact_log()
+            self._require_log_for_restart()
             state = self._read_state()
             if config.require_identity and not verify_identity(
                 by, identity_token, config.identity_map(), required=True
@@ -1509,7 +1504,9 @@ class SpendGate:
                 fields["action"] = None
                 fields["currency"] = None
             path = log_path(self.state_dir)
-            if path.exists() and verify_log(path):
+            if not path.exists():
+                raise LogError("decision log is missing")
+            if verify_log(path):
                 raise LogError("decision log failed verification")
             record = append_record(path, fields)
             record_id = record["record_id"]
@@ -1536,10 +1533,144 @@ class SpendGate:
     def _require_intact_log(self) -> None:
         path = log_path(self.state_dir)
         if not path.exists():
-            return
+            raise LogError("decision log is missing")
         errors = verify_log(path)
         if errors:
             raise LogError("decision log failed verification")
+
+    def _require_log_for_restart(self) -> None:
+        path = log_path(self.state_dir)
+        if not path.exists():
+            raise LogError("decision log is missing; restart stays blocked until human review")
+        errors = verify_log(path)
+        if errors:
+            raise LogError("decision log failed verification")
+        fallback = stop_fallback_path(self.state_dir)
+        if fallback.exists() and fallback.stat().st_size > 0:
+            raise LogError(
+                "fallback stop record is present; restart stays blocked until human review"
+            )
+
+    def _read_state_for_stop(self) -> dict[str, Any]:
+        try:
+            return self._read_state()
+        except (LogError, OSError, json.JSONDecodeError, ValueError):
+            return _empty_state()
+
+    def _decision_log_problems(self) -> list[str]:
+        path = log_path(self.state_dir)
+        if not path.exists():
+            return ["decision log is missing"]
+        if not os.access(path, os.R_OK):
+            return ["decision log is unreadable"]
+        errors = verify_log(path)
+        if errors:
+            return list(errors)
+        if not os.access(path, os.W_OK):
+            return ["decision log is unwritable"]
+        return []
+
+    def _record_stop(self, config: GateConfig, *, by: str, scope_agent: str | None) -> Decision:
+        log_problems = self._decision_log_problems()
+        record: dict[str, Any] | None = None
+        if not log_problems:
+            try:
+                record = self._log(
+                    config,
+                    decision="stopped",
+                    reason_code="stop_engaged",
+                    agent_id=scope_agent,
+                    billing_agent_id=None,
+                    action="stop",
+                    amount_minor=None,
+                    currency=None,
+                    payee=None,
+                    hold_id=None,
+                    actor_id=by,
+                    warning=None,
+                )
+                write_receipt_chain(self.state_dir, config.tenant_id)
+            except (LogError, OSError, json.JSONDecodeError, ValueError) as exc:
+                log_problems = [str(exc)]
+                record = None
+        if not log_problems and record is not None:
+            return self._decision_from_record(record, verdict="STOP")
+
+        warning = STOP_LOG_WARNING
+        fallback_record = None
+        try:
+            fallback_record = self._write_stop_fallback(
+                config,
+                by=by,
+                scope_agent=scope_agent,
+                log_problems=log_problems,
+            )
+        except (LogError, OSError, json.JSONDecodeError, ValueError) as exc:
+            warning = f"{STOP_LOG_WARNING}; fallback stop record could not be written: {exc}"
+        if fallback_record is not None:
+            decision = self._decision_from_record(fallback_record, verdict="STOP")
+        else:
+            decision = Decision(
+                verdict="STOP",
+                decision="stopped",
+                reason_code="stop_engaged",
+                reason="stop_engaged",
+                agent_id=scope_agent,
+                billing_agent_id=None,
+                action="stop",
+                amount_minor=None,
+                currency=None,
+                payee=None,
+                hold_id=None,
+                warning=warning,
+                record_id=None,
+                record_hash=None,
+            )
+            return decision
+        return Decision(
+            verdict=decision.verdict,
+            decision=decision.decision,
+            reason_code=decision.reason_code,
+            reason=decision.reason,
+            agent_id=decision.agent_id,
+            billing_agent_id=decision.billing_agent_id,
+            action=decision.action,
+            amount_minor=decision.amount_minor,
+            currency=decision.currency,
+            payee=decision.payee,
+            hold_id=decision.hold_id,
+            warning=warning,
+            record_id=decision.record_id,
+            record_hash=decision.record_hash,
+        )
+
+    def _write_stop_fallback(
+        self,
+        config: GateConfig,
+        *,
+        by: str,
+        scope_agent: str | None,
+        log_problems: list[str],
+    ) -> dict[str, Any]:
+        fields = {
+            "record_id": "stop_" + uuid.uuid4().hex[:16],
+            "timestamp": format_ts(self.clock()),
+            "decision": "stopped",
+            "reason_code": "stop_engaged",
+            "agent_id": scope_agent,
+            "billing_agent_id": None,
+            "action": "stop",
+            "amount_minor": None,
+            "currency": None,
+            "payee": None,
+            "hold_id": None,
+            "actor_id": by,
+            "warning": STOP_LOG_WARNING,
+            "tenant_id": config.tenant_id,
+            "channel": "stop_fallback",
+            "log_problems": list(log_problems),
+        }
+        return append_record(stop_fallback_path(self.state_dir), fields)
 
     def _read_state(self) -> dict[str, Any]:
         path = self.state_dir / STATE_NAME
