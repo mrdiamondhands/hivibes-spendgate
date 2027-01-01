@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ksdrill.drill import export_drill, plan_text, run_drill
 from ksdrill.harness import TargetError
+from ksdrill.stop_test import run_stop_test
 from ksdrill.verify import verify_drill_receipt, verify_log
 
 EXIT_OK = 0
@@ -38,6 +39,12 @@ def build_parser() -> argparse.ArgumentParser:
     export_p = sub.add_parser("export", help="export the drill receipt and log")
     export_p.add_argument("--workspace", default=".ksdrill")
     export_p.add_argument("--out", required=True)
+
+    stop_p = sub.add_parser(
+        "stop-test",
+        help="run a harmless runaway-loop scenario and write a shareable evidence report",
+    )
+    stop_p.add_argument("--workspace", default=".ksdrill-stop")
 
     return parser
 
@@ -79,6 +86,20 @@ def main(argv: list[str] | None = None) -> int:
             payload = export_drill(args.workspace, args.out)
             _print({"ok": True, "path": args.out, "record_count": payload["record_count"]})
             return EXIT_OK
+        if args.command == "stop-test":
+            result = run_stop_test(args.workspace)
+            _print(
+                {
+                    "result": result.result,
+                    "report": str(result.report_path),
+                    "markdown": str(result.markdown_path),
+                    "receipt": str(result.receipt_path),
+                    "cap_hit_at": result.report["loop"]["cap_hit_at"],
+                    "queued_normal_ran": result.report["stop"]["queued_normal_ran"],
+                    "receipt_chain_ok": result.report["receipt_chain"]["receipt_chain_ok"],
+                }
+            )
+            return EXIT_OK if result.result == "pass" else EXIT_FAIL
         parser.error(f"unknown command {args.command}")
         return EXIT_USAGE
     except (TargetError, OSError, ValueError) as exc:

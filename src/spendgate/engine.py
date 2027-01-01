@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from spendgate.config import PAYEE_RE, ConfigError, GateConfig, load_config
+from spendgate.identity import verify_identity
 from spendgate.log import (
     LogError,
     append_record,
@@ -64,6 +65,8 @@ def _empty_state() -> dict[str, Any]:
         "spends": [],
         "holds": {},
         "approved_payees": [],
+        "queue": [],
+        "sessions": {},
     }
 
 
@@ -99,9 +102,17 @@ class SpendGate:
         approval_id: str | None = None,
         requested_daily_cap_minor: int | None = None,
         requested_monthly_cap_minor: int | None = None,
+        identity_token: str | None = None,
+        claimed_origin: str | None = None,
+        location_id: str | None = None,
+        client_id: str | None = None,
+        urgent: bool = False,
+        session_id: str | None = None,
+        arguments: dict[str, Any] | None = None,
     ) -> Decision:
         """Return GO, ASK_HUMAN, or STOP. Never GO when a required fact is missing."""
         del requested_daily_cap_minor, requested_monthly_cap_minor
+        del claimed_origin  # origin labels never grant trust
         try:
             with self._locked():
                 return self._check_locked(
@@ -111,16 +122,84 @@ class SpendGate:
                     currency=currency,
                     payee=payee,
                     approval_id=approval_id,
+                    identity_token=identity_token,
+                    location_id=location_id,
+                    client_id=client_id,
+                    urgent=bool(urgent),
+                    session_id=session_id,
+                    arguments=arguments,
+                    spend=True,
                 )
         except (ConfigError, LogError, OSError, json.JSONDecodeError, ValueError) as exc:
             return self._fail_closed(agent_id, action, amount_minor, currency, payee, str(exc))
 
-    def approve(self, hold_id: str, by: str) -> Decision:
+    def authorize_tool(
+        self,
+        agent_id: str | None,
+        tool: str | None,
+        *,
+        identity_token: str | None = None,
+        claimed_origin: str | None = None,
+        urgent: bool = False,
+        session_id: str | None = None,
+        arguments: dict[str, Any] | None = None,
+        location_id: str | None = None,
+        client_id: str | None = None,
+        amount_minor: int | None = None,
+        currency: str | None = None,
+        payee: str | None = None,
+        approval_id: str | None = None,
+    ) -> Decision:
+        """Authorize a tool call. Spend tools still go through caps and approval."""
+        del claimed_origin
+        try:
+            config = load_config(self.config_path)
+        except (ConfigError, OSError, json.JSONDecodeError, ValueError) as exc:
+            return self._fail_closed(agent_id, tool, amount_minor, currency, payee, str(exc))
+        policy = config.tool_map().get(tool or "")
+        spend = bool(policy.spend) if policy is not None else amount_minor is not None
+        if spend:
+            return self.check(
+                agent_id,
+                tool,
+                amount_minor,
+                currency,
+                payee,
+                approval_id=approval_id,
+                identity_token=identity_token,
+                location_id=location_id,
+                client_id=client_id,
+                urgent=urgent,
+                session_id=session_id,
+                arguments=arguments,
+            )
+        try:
+            with self._locked():
+                return self._check_locked(
+                    agent_id=agent_id,
+                    action=tool,
+                    amount_minor=None,
+                    currency=None,
+                    payee=None,
+                    approval_id=None,
+                    identity_token=identity_token,
+                    location_id=location_id,
+                    client_id=client_id,
+                    urgent=bool(urgent),
+                    session_id=session_id,
+                    arguments=arguments,
+                    spend=False,
+                )
+        except (ConfigError, LogError, OSError, json.JSONDecodeError, ValueError) as exc:
+            return self._fail_closed(agent_id, tool, amount_minor, currency, payee, str(exc))
+
+    def approve(self, hold_id: str, by: str, identity_token: str | None = None, claimed_origin: str | None = None) -> Decision:
+        del claimed_origin
         with self._locked():
             config = load_config(self.config_path)
             self._require_intact_log()
             state = self._read_state()
-            self._require_named_human(by, config.approver_ids, "approve")
+            self._require_verified_human(by, identity_token, config, config.approver_ids, "approve")
             hold = self._hold(state, hold_id)
             now = self.clock()
             if self._hold_expired(hold, now):
@@ -152,12 +231,13 @@ class SpendGate:
             write_receipt_chain(self.state_dir, config.tenant_id)
             return self._decision_from_record(record, verdict="ASK_HUMAN")
 
-    def decline(self, hold_id: str, by: str) -> Decision:
+    def decline(self, hold_id: str, by: str, identity_token: str | None = None, claimed_origin: str | None = None) -> Decision:
+        del claimed_origin
         with self._locked():
             config = load_config(self.config_path)
             self._require_intact_log()
             state = self._read_state()
-            self._require_named_human(by, config.approver_ids, "decline")
+            self._require_verified_human(by, identity_token, config, config.approver_ids, "decline")
             hold = self._hold(state, hold_id)
             if hold["status"] not in {"pending", "approved"}:
                 raise GateError(f"hold is {hold['status']} and cannot be declined")
@@ -182,11 +262,23 @@ class SpendGate:
             write_receipt_chain(self.state_dir, config.tenant_id)
             return self._decision_from_record(record, verdict="STOP")
 
-    def stop(self, by: str, agent_id: str | None = None, reason: str = "human_stop") -> Decision:
+    def stop(
+        self,
+        by: str,
+        agent_id: str | None = None,
+        reason: str = "human_stop",
+        identity_token: str | None = None,
+        claimed_origin: str | None = None,
+    ) -> Decision:
+        del claimed_origin
         with self._locked():
             config = load_config(self.config_path)
             self._require_intact_log()
             state = self._read_state()
+            if config.require_identity and not verify_identity(
+                by, identity_token, config.identity_map(), required=True
+            ):
+                raise GateError("STOP requires a verified identity, not a sender name alone")
             role = self._stop_role(by, config)
             now = format_ts(self.clock())
             entry = {"by": by, "role": role, "at": now, "reason": reason}
@@ -198,6 +290,7 @@ class SpendGate:
                     raise GateError(f"unknown agent {agent_id}")
                 state["agent_stops"][agent_id] = entry
                 scope_agent = agent_id
+            self._cancel_queued_work(state, agent_id)
             record = self._log(
                 config,
                 decision="stopped",
@@ -216,11 +309,22 @@ class SpendGate:
             write_receipt_chain(self.state_dir, config.tenant_id)
             return self._decision_from_record(record, verdict="STOP")
 
-    def restart(self, by: str, agent_id: str | None = None) -> Decision:
+    def restart(
+        self,
+        by: str,
+        agent_id: str | None = None,
+        identity_token: str | None = None,
+        claimed_origin: str | None = None,
+    ) -> Decision:
+        del claimed_origin
         with self._locked():
             config = load_config(self.config_path)
             self._require_intact_log()
             state = self._read_state()
+            if config.require_identity and not verify_identity(
+                by, identity_token, config.identity_map(), required=True
+            ):
+                raise GateError("restart requires a verified named owner")
             if by in config.backup_stopper_ids and by not in config.owner_ids:
                 raise GateError("backup stopper can press STOP and cannot restart")
             self._require_named_human(by, config.owner_ids, "restart")
@@ -299,6 +403,13 @@ class SpendGate:
         currency: str | None,
         payee: str | None,
         approval_id: str | None,
+        identity_token: str | None = None,
+        location_id: str | None = None,
+        client_id: str | None = None,
+        urgent: bool = False,
+        session_id: str | None = None,
+        arguments: dict[str, Any] | None = None,
+        spend: bool = True,
     ) -> Decision:
         config = load_config(self.config_path)
         self._require_intact_log()
@@ -333,9 +444,37 @@ class SpendGate:
                 warning=None,
             )
 
-        if self._global_stopped(state):
+        if config.require_identity and not verify_identity(
+            agent_id if isinstance(agent_id, str) else None,
+            identity_token,
+            config.identity_map(),
+            required=True,
+        ):
+            return self._emit(
+                config,
+                state,
+                verdict="STOP",
+                decision="stopped",
+                reason_code="identity_unverified",
+                reason="identity is judged from a verified token, not from a sender name or origin label",
+                agent_id=agent_id if isinstance(agent_id, str) else None,
+                billing_agent_id=None,
+                action=action,
+                amount_minor=amount_minor if isinstance(amount_minor, int) else None,
+                currency=currency,
+                payee=payee,
+                hold_id=None,
+                actor_id=None,
+                warning=None,
+            )
+
+        stopped_now = self._global_stopped(state) or (
+            isinstance(agent_id, str) and agent_id in config.agents and self._is_stopped(config, state, agent_id)
+        )
+        if stopped_now and not urgent:
+            reason = "global_stop" if self._global_stopped(state) else "agent_stop"
             return self._emit_stopped(
-                config, state, agent_id, action, amount_minor, currency, payee, "global_stop"
+                config, state, agent_id, action, amount_minor, currency, payee, reason
             )
 
         if not agent_id or agent_id not in config.agents:
@@ -357,9 +496,64 @@ class SpendGate:
                 warning=None,
             )
 
-        if self._is_stopped(config, state, agent_id):
-            return self._emit_stopped(
-                config, state, agent_id, action, amount_minor, currency, payee, "agent_stop"
+        if config.deny_unknown_tools:
+            if not isinstance(action, str) or action not in config.tool_map():
+                return self._emit(
+                    config,
+                    state,
+                    verdict="STOP",
+                    decision="stopped",
+                    reason_code="unknown_tool",
+                    reason="unknown tools are denied by default",
+                    agent_id=agent_id,
+                    billing_agent_id=config.billing_agent(agent_id),
+                    action=action if isinstance(action, str) else None,
+                    amount_minor=amount_minor if isinstance(amount_minor, int) else None,
+                    currency=currency,
+                    payee=payee,
+                    hold_id=None,
+                    actor_id=None,
+                    warning=None,
+                )
+
+        loop_block = self._loop_block(config, state, session_id, action, arguments)
+        if loop_block:
+            return self._emit(
+                config,
+                state,
+                verdict="STOP",
+                decision="blocked_by_cap",
+                reason_code=loop_block,
+                reason="loop cap hit; repeated or excess tool calls are blocked",
+                agent_id=agent_id,
+                billing_agent_id=config.billing_agent(agent_id),
+                action=action,
+                amount_minor=amount_minor if isinstance(amount_minor, int) else None,
+                currency=currency,
+                payee=payee,
+                hold_id=None,
+                actor_id=None,
+                warning=None,
+            )
+
+        if not spend:
+            self._record_loop(config, state, session_id, action, arguments)
+            return self._emit(
+                config,
+                state,
+                verdict="GO",
+                decision="allowed",
+                reason_code="within_policy",
+                reason="tool call is within allowlist, identity, stop, and loop policy",
+                agent_id=agent_id,
+                billing_agent_id=config.billing_agent(agent_id),
+                action=action,
+                amount_minor=None,
+                currency=None,
+                payee=None,
+                hold_id=None,
+                actor_id=None,
+                warning=None,
             )
 
         billing_agent_id = config.billing_agent(agent_id)
@@ -468,7 +662,16 @@ class SpendGate:
                 warning=None,
             )
 
-        cap_block = self._cap_block(config, state, billing_agent_id, amount_minor, now)
+        cap_block = self._cap_block(
+            config,
+            state,
+            billing_agent_id,
+            amount_minor,
+            now,
+            location_id=location_id,
+            client_id=client_id,
+            urgent=urgent,
+        )
         if cap_block:
             # v0.1 never raises a cap, even if auto_top_up is set true in config.
             return self._emit(
@@ -501,6 +704,11 @@ class SpendGate:
                 payee=payee,
                 approval_id=approval_id,
                 now=now,
+                location_id=location_id,
+                client_id=client_id,
+                urgent=urgent,
+                session_id=session_id,
+                arguments=arguments,
             )
 
         needs_approval, approval_reason = self._needs_approval(config, state, payee, amount_minor)
@@ -546,6 +754,11 @@ class SpendGate:
             payee=payee,
             hold_id=None,
             now=now,
+            location_id=location_id,
+            client_id=client_id,
+            urgent=urgent,
+            session_id=session_id,
+            arguments=arguments,
         )
 
     def _consume_approval(
@@ -561,6 +774,11 @@ class SpendGate:
         payee: str,
         approval_id: str,
         now: datetime,
+        location_id: str | None = None,
+        client_id: str | None = None,
+        urgent: bool = False,
+        session_id: str | None = None,
+        arguments: dict[str, Any] | None = None,
     ) -> Decision:
         hold = state.get("holds", {}).get(approval_id)
         if hold is None:
@@ -685,6 +903,11 @@ class SpendGate:
             payee=payee,
             hold_id=approval_id,
             now=now,
+            location_id=location_id,
+            client_id=client_id,
+            urgent=urgent,
+            session_id=session_id,
+            arguments=arguments,
         )
 
     def _allow(
@@ -700,8 +923,14 @@ class SpendGate:
         payee: str,
         hold_id: str | None,
         now: datetime,
+        location_id: str | None = None,
+        client_id: str | None = None,
+        urgent: bool = False,
+        session_id: str | None = None,
+        arguments: dict[str, Any] | None = None,
     ) -> Decision:
         warning = self._warning(config, state, billing_agent_id, amount_minor, now)
+        self._record_loop(config, state, session_id, action, arguments)
         state["spends"].append(
             {
                 "spend_id": "spd_" + uuid.uuid4().hex[:16],
@@ -710,6 +939,9 @@ class SpendGate:
                 "amount_minor": amount_minor,
                 "currency": currency,
                 "payee": payee,
+                "location_id": location_id,
+                "client_id": client_id,
+                "urgent": bool(urgent),
                 "at": format_ts(now),
             }
         )
@@ -750,13 +982,29 @@ class SpendGate:
         billing_agent_id: str,
         amount_minor: int,
         now: datetime,
+        location_id: str | None = None,
+        client_id: str | None = None,
+        urgent: bool = False,
     ) -> str | None:
-        daily, monthly = self._usage(state, billing_agent_id, now)
-        if daily + amount_minor > config.daily_cap_minor:
-            return "daily_cap"
-        if monthly + amount_minor > config.monthly_cap_minor:
-            return "monthly_cap"
-        return None
+        daily, monthly = self._usage(state, billing_agent_id, now, urgent=urgent)
+        daily_cap = config.urgent_daily_cap_minor if urgent else config.daily_cap_minor
+        monthly_cap = config.urgent_monthly_cap_minor if urgent else config.monthly_cap_minor
+        if daily_cap is None:
+            daily_cap = config.daily_cap_minor
+        if monthly_cap is None:
+            monthly_cap = config.monthly_cap_minor
+        if daily + amount_minor > daily_cap:
+            return "urgent_daily_cap" if urgent else "daily_cap"
+        if monthly + amount_minor > monthly_cap:
+            return "urgent_monthly_cap" if urgent else "monthly_cap"
+        scope_block = self._scope_cap_block(
+            config.location_map(), state, "location_id", location_id, amount_minor, now, "location"
+        )
+        if scope_block:
+            return scope_block
+        return self._scope_cap_block(
+            config.client_map(), state, "client_id", client_id, amount_minor, now, "client"
+        )
 
     def _warning(
         self,
@@ -776,13 +1024,22 @@ class SpendGate:
             return None
         return ",".join(warnings)
 
-    def _usage(self, state: dict[str, Any], billing_agent_id: str, now: datetime) -> tuple[int, int]:
+    def _usage(
+        self,
+        state: dict[str, Any],
+        billing_agent_id: str,
+        now: datetime,
+        *,
+        urgent: bool = False,
+    ) -> tuple[int, int]:
         day = now.astimezone(timezone.utc).date()
         month = (day.year, day.month)
         daily = 0
         monthly = 0
         for spend in state.get("spends", []):
             if spend.get("billing_agent_id") != billing_agent_id:
+                continue
+            if bool(spend.get("urgent")) != bool(urgent):
                 continue
             spent_at = parse_ts(spend["at"]).date()
             amount = int(spend["amount_minor"])
@@ -907,6 +1164,148 @@ class SpendGate:
     def _require_named_human(self, by: str, allowed: tuple[str, ...], action: str) -> None:
         if not by or by not in allowed:
             raise GateError(f"{action} requires a named human listed in config")
+
+    def _require_verified_human(
+        self,
+        by: str,
+        identity_token: str | None,
+        config: GateConfig,
+        allowed: tuple[str, ...],
+        action: str,
+    ) -> None:
+        self._require_named_human(by, allowed, action)
+        if config.require_identity and not verify_identity(
+            by, identity_token, config.identity_map(), required=True
+        ):
+            raise GateError(f"{action} requires a verified identity, not a sender name alone")
+
+    def _cancel_queued_work(self, state: dict[str, Any], agent_id: str | None) -> None:
+        queue = state.setdefault("queue", [])
+        for job in queue:
+            if job.get("status") != "queued":
+                continue
+            if job.get("urgent"):
+                continue
+            if agent_id is not None and job.get("agent_id") != agent_id:
+                # helpers of a stopped parent are cancelled by the harness drain path
+                if job.get("billing_agent_id") != agent_id:
+                    continue
+            job["status"] = "cancelled"
+            job["cancelled_reason"] = "stop"
+
+    def enqueue_job(self, job: dict[str, Any]) -> dict[str, Any]:
+        with self._locked():
+            state = self._read_state()
+            queue = state.setdefault("queue", [])
+            queue.append(job)
+            self._write_state(state)
+            return dict(job)
+
+    def queued_jobs(self) -> list[dict[str, Any]]:
+        with self._locked():
+            state = self._read_state()
+            return [dict(job) for job in state.get("queue", [])]
+
+    def update_job(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
+        with self._locked():
+            state = self._read_state()
+            for job in state.setdefault("queue", []):
+                if job.get("job_id") == job_id:
+                    job.update(fields)
+                    self._write_state(state)
+                    return dict(job)
+            return None
+
+    def _loop_block(
+        self,
+        config: GateConfig,
+        state: dict[str, Any],
+        session_id: str | None,
+        action: str | None,
+        arguments: dict[str, Any] | None,
+    ) -> str | None:
+        if not session_id:
+            return None
+        session = state.setdefault("sessions", {}).setdefault(
+            session_id, {"steps": 0, "calls": {}}
+        )
+        if config.max_steps_per_session is not None and session.get("steps", 0) >= config.max_steps_per_session:
+            return "loop_max_steps"
+        fingerprint = self._call_fingerprint(action, arguments)
+        seen = int(session.get("calls", {}).get(fingerprint, 0))
+        if config.max_identical_calls is not None and seen >= config.max_identical_calls:
+            return "loop_identical_calls"
+        return None
+
+    def _record_loop(
+        self,
+        config: GateConfig,
+        state: dict[str, Any],
+        session_id: str | None,
+        action: str | None,
+        arguments: dict[str, Any] | None,
+    ) -> None:
+        del config
+        if not session_id:
+            return
+        session = state.setdefault("sessions", {}).setdefault(
+            session_id, {"steps": 0, "calls": {}}
+        )
+        session["steps"] = int(session.get("steps", 0)) + 1
+        fingerprint = self._call_fingerprint(action, arguments)
+        calls = session.setdefault("calls", {})
+        calls[fingerprint] = int(calls.get(fingerprint, 0)) + 1
+
+    def _call_fingerprint(self, action: str | None, arguments: dict[str, Any] | None) -> str:
+        from spendgate.canonical import hash_object
+
+        payload = {"action": action or "", "arguments": arguments or {}}
+        try:
+            return hash_object(payload)
+        except Exception:
+            return hash_object({"action": action or "", "arguments": {}})
+
+    def _scope_cap_block(
+        self,
+        caps: dict[str, Any],
+        state: dict[str, Any],
+        field: str,
+        scope_id: str | None,
+        amount_minor: int,
+        now: datetime,
+        label: str,
+    ) -> str | None:
+        if not caps:
+            return None
+        if not scope_id:
+            return f"{label}_required"
+        cap = caps.get(scope_id)
+        if cap is None:
+            return f"unknown_{label}"
+        daily, monthly = self._scope_usage(state, field, scope_id, now)
+        if daily + amount_minor > cap.daily_cap_minor:
+            return f"{label}_daily_cap"
+        if monthly + amount_minor > cap.monthly_cap_minor:
+            return f"{label}_monthly_cap"
+        return None
+
+    def _scope_usage(
+        self, state: dict[str, Any], field: str, scope_id: str, now: datetime
+    ) -> tuple[int, int]:
+        day = now.astimezone(timezone.utc).date()
+        month = (day.year, day.month)
+        daily = 0
+        monthly = 0
+        for spend in state.get("spends", []):
+            if spend.get(field) != scope_id:
+                continue
+            spent_at = parse_ts(spend["at"]).date()
+            amount = int(spend["amount_minor"])
+            if (spent_at.year, spent_at.month) == month:
+                monthly += amount
+            if spent_at == day:
+                daily += amount
+        return daily, monthly
 
     def _emit_stopped(
         self,

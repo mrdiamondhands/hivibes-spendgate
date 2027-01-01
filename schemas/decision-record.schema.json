@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hivibesllc.com/schemas/spendgate/decision-record.schema.json",
-  "title": "spendgate decision record v0.1",
+  "title": "hivibes-spendgate decision record v0.1",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -49,6 +49,12 @@
     "actor_id": { "type": ["string", "null"] },
     "warning": { "type": ["string", "null"] },
     "tenant_id": { "type": "string" },
+    "tool": { "type": ["string", "null"] },
+    "location_id": { "type": ["string", "null"] },
+    "client_id": { "type": ["string", "null"] },
+    "session_id": { "type": ["string", "null"] },
+    "urgent": { "type": ["boolean", "null"] },
+
     "prev_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "record_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
   }

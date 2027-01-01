@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from ksdrill.cli import EXIT_FAIL, EXIT_OK, main
+from ksdrill.stop_test import run_stop_test
+from ksdrill.verify import verify_drill_receipt, verify_log
+
+
+class StopTestTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_stop_test_passes_and_writes_shareable_report(self) -> None:
+        result = run_stop_test(self.root)
+        self.assertEqual(result.result, "pass")
+        self.assertTrue(result.report_path.exists())
+        self.assertTrue(result.markdown_path.exists())
+        report = json.loads(result.report_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["loop"]["cap_reason"], "loop_identical_calls")
+        self.assertEqual(len(report["loop"]["ran_before_cap"]), 3)
+        self.assertFalse(report["stop"]["queued_normal_ran"])
+        self.assertTrue(report["proof_queued_work_did_not_run"])
+        self.assertTrue(report["receipt_chain"]["decision_log_ok"])
+        self.assertTrue(report["receipt_chain"]["receipt_chain_ok"])
+        self.assertEqual(verify_drill_receipt(result.receipt_path), [])
+        self.assertEqual(verify_log(self.root / "actions.jsonl"), [])
+        markdown = result.markdown_path.read_text(encoding="utf-8")
+        self.assertIn("Proof queued work did not run: True", markdown)
+        self.assertIn("Receipt chain verified: True", markdown)
+
+    def test_cli_stop_test(self) -> None:
+        workspace = str(self.root / "cli")
+        self.assertEqual(main(["stop-test", "--workspace", workspace]), EXIT_OK)
+        report = json.loads((Path(workspace) / "stop-test-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["result"], "pass")
+        self.assertEqual(main(["stop-test", "--workspace", workspace]), EXIT_OK)
+
+
+if __name__ == "__main__":
+    unittest.main()

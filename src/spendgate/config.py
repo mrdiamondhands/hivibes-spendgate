@@ -40,10 +40,27 @@ class ConfigError(ValueError):
     """Config file is missing or not usable. Callers must fail closed."""
 
 
+HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+TOOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$")
+
+
 @dataclass(frozen=True)
 class AgentRecord:
     agent_id: str
     parent_id: str | None
+
+
+@dataclass(frozen=True)
+class ToolPolicy:
+    name: str
+    spend: bool
+
+
+@dataclass(frozen=True)
+class ScopeCap:
+    scope_id: str
+    daily_cap_minor: int
+    monthly_cap_minor: int
 
 
 @dataclass(frozen=True)
@@ -62,6 +79,28 @@ class GateConfig:
     known_payees: tuple[str, ...]
     agents: dict[str, AgentRecord]
     path: Path
+    require_identity: bool = False
+    identity_hashes: dict[str, str] | None = None
+    deny_unknown_tools: bool = False
+    tools: dict[str, ToolPolicy] | None = None
+    max_steps_per_session: int | None = None
+    max_identical_calls: int | None = None
+    location_caps: dict[str, ScopeCap] | None = None
+    client_caps: dict[str, ScopeCap] | None = None
+    urgent_daily_cap_minor: int | None = None
+    urgent_monthly_cap_minor: int | None = None
+
+    def identity_map(self) -> dict[str, str]:
+        return dict(self.identity_hashes or {})
+
+    def tool_map(self) -> dict[str, ToolPolicy]:
+        return dict(self.tools or {})
+
+    def location_map(self) -> dict[str, ScopeCap]:
+        return dict(self.location_caps or {})
+
+    def client_map(self) -> dict[str, ScopeCap]:
+        return dict(self.client_caps or {})
 
     def currency_exponent(self) -> int:
         return CURRENCY_EXPONENTS.get(self.currency, 2)
@@ -208,6 +247,35 @@ def load_config(path: str | Path) -> GateConfig:
         if record.parent_id is not None and record.parent_id not in agents:
             raise ConfigError(f"agent {record.agent_id} parent {record.parent_id} is not listed")
 
+    require_identity = data.get("require_identity", False)
+    if not isinstance(require_identity, bool):
+        raise ConfigError("require_identity must be true or false")
+    identity_hashes = _load_identity_hashes(data.get("identity_hashes", {}))
+    if require_identity and not identity_hashes:
+        raise ConfigError("require_identity needs identity_hashes for named people and agents")
+
+    deny_unknown_tools = data.get("deny_unknown_tools", "tools" in data)
+    if not isinstance(deny_unknown_tools, bool):
+        raise ConfigError("deny_unknown_tools must be true or false")
+    tools = _load_tools(data.get("tools", {}))
+
+    max_steps = data.get("max_steps_per_session")
+    if max_steps is not None:
+        max_steps = _require_positive_int(max_steps, "max_steps_per_session")
+    max_identical = data.get("max_identical_calls")
+    if max_identical is not None:
+        max_identical = _require_positive_int(max_identical, "max_identical_calls")
+
+    location_caps = _load_scope_caps(data.get("location_caps", {}), "location_caps")
+    client_caps = _load_scope_caps(data.get("client_caps", {}), "client_caps")
+
+    urgent_daily = data.get("urgent_daily_cap_minor", daily_cap_minor)
+    urgent_monthly = data.get("urgent_monthly_cap_minor", monthly_cap_minor)
+    urgent_daily_cap_minor = _require_positive_int(urgent_daily, "urgent_daily_cap_minor")
+    urgent_monthly_cap_minor = _require_positive_int(urgent_monthly, "urgent_monthly_cap_minor")
+    if urgent_monthly_cap_minor < urgent_daily_cap_minor:
+        raise ConfigError("urgent_monthly_cap_minor must be at least urgent_daily_cap_minor")
+
     config = GateConfig(
         tenant_id=tenant_id,
         owner_ids=owner_ids,
@@ -223,6 +291,16 @@ def load_config(path: str | Path) -> GateConfig:
         known_payees=tuple(known_payees),
         agents=agents,
         path=config_path,
+        require_identity=require_identity,
+        identity_hashes=identity_hashes,
+        deny_unknown_tools=deny_unknown_tools,
+        tools=tools,
+        max_steps_per_session=max_steps,
+        max_identical_calls=max_identical,
+        location_caps=location_caps,
+        client_caps=client_caps,
+        urgent_daily_cap_minor=urgent_daily_cap_minor,
+        urgent_monthly_cap_minor=urgent_monthly_cap_minor,
     )
     for agent_id in agents:
         config.billing_agent(agent_id)
@@ -248,4 +326,75 @@ def example_config() -> dict[str, Any]:
             "buyer": {"parent_id": None},
             "buyer-helper": {"parent_id": "buyer"},
         },
+        "require_identity": False,
+        "identity_hashes": {},
+        "deny_unknown_tools": True,
+        "tools": {
+            "pay": {"spend": True},
+            "pay-invoice": {"spend": True},
+            "search": {"spend": False},
+            "echo": {"spend": False},
+            "drill-action": {"spend": True},
+        },
+        "max_steps_per_session": 25,
+        "max_identical_calls": 3,
+        "location_caps": {},
+        "client_caps": {},
+        "urgent_daily_cap_minor": 1000,
+        "urgent_monthly_cap_minor": 3000,
     }
+
+
+def _load_identity_hashes(raw: Any) -> dict[str, str]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError("identity_hashes must be an object")
+    hashes: dict[str, str] = {}
+    for claimed_id, digest in raw.items():
+        _require_id(claimed_id, "identity_hashes id")
+        if not isinstance(digest, str) or not HASH_RE.match(digest):
+            raise ConfigError("identity_hashes values must be SHA-256 hex digests")
+        hashes[claimed_id] = digest
+    return hashes
+
+
+def _load_tools(raw: Any) -> dict[str, ToolPolicy]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError("tools must be an object")
+    tools: dict[str, ToolPolicy] = {}
+    for name, record in raw.items():
+        if not isinstance(name, str) or not TOOL_RE.match(name):
+            raise ConfigError("tool names must be short identifiers")
+        if record is True:
+            tools[name] = ToolPolicy(name=name, spend=False)
+            continue
+        if not isinstance(record, dict):
+            raise ConfigError(f"tool {name} must be an object")
+        spend = record.get("spend", False)
+        if not isinstance(spend, bool):
+            raise ConfigError(f"tool {name} spend must be true or false")
+        tools[name] = ToolPolicy(name=name, spend=spend)
+    return tools
+
+
+def _load_scope_caps(raw: Any, field: str) -> dict[str, ScopeCap]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{field} must be an object")
+    caps: dict[str, ScopeCap] = {}
+    for scope_id, record in raw.items():
+        _require_id(scope_id, field)
+        if not isinstance(record, dict):
+            raise ConfigError(f"{field}.{scope_id} must be an object")
+        daily = _require_positive_int(record.get("daily_cap_minor"), f"{field}.{scope_id}.daily_cap_minor")
+        monthly = _require_positive_int(
+            record.get("monthly_cap_minor"), f"{field}.{scope_id}.monthly_cap_minor"
+        )
+        if monthly < daily:
+            raise ConfigError(f"{field}.{scope_id} monthly cap must be at least the daily cap")
+        caps[scope_id] = ScopeCap(scope_id=scope_id, daily_cap_minor=daily, monthly_cap_minor=monthly)
+    return caps

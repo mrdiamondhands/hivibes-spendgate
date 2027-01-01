@@ -3,17 +3,23 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "spendgate"
-version = "0.1.0"
-description = "Local decision gate for AI agent spending: caps, human approval, and STOP."
+name = "hivibes-spendgate"
+version = "0.2.0"
+description = "Framework-agnostic safety harness: caps and STOP enforced outside the model."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Hi Vibes LLC" }]
 dependencies = []
 
+[project.optional-dependencies]
+langchain = ["langchain-core>=0.3"]
+openai-agents = ["openai-agents>=0.0.1"]
+mcp = ["mcp>=1.0"]
+
 [project.scripts]
 spendgate = "spendgate.cli:main"
+hivibes-spendgate = "spendgate.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

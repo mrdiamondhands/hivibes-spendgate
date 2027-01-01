@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1",
+  "schema_version": "0.2",
   "tenant_id": "local",
   "owner_ids": ["owner"],
   "backup_stopper_ids": ["backup"],
@@ -15,5 +15,24 @@
   "agents": {
     "buyer": {"parent_id": null},
     "buyer-helper": {"parent_id": "buyer"}
-  }
+  },
+  "require_identity": false,
+  "identity_hashes": {},
+  "deny_unknown_tools": true,
+  "tools": {
+    "pay": {"spend": true},
+    "pay-invoice": {"spend": true},
+    "search": {"spend": false},
+    "echo": {"spend": false}
+  },
+  "max_steps_per_session": 25,
+  "max_identical_calls": 3,
+  "location_caps": {
+    "store-1": {"daily_cap_minor": 2000, "monthly_cap_minor": 8000}
+  },
+  "client_caps": {
+    "acme": {"daily_cap_minor": 3000, "monthly_cap_minor": 10000}
+  },
+  "urgent_daily_cap_minor": 1000,
+  "urgent_monthly_cap_minor": 3000
 }

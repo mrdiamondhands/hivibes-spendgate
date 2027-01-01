@@ -1,37 +1,32 @@
-# spendgate
+# hivibes-spendgate
 
-**Status: v0.1, early, not production-tested.**
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
+[![Package](https://img.shields.io/badge/package-hivibes--spendgate-informational.svg)](pyproject.toml)
+[![PyPI](https://img.shields.io/badge/PyPI-not%20published-lightgrey.svg)](pyproject.toml)
+[![Registry](https://img.shields.io/badge/npm-not%20published-lightgrey.svg)](pyproject.toml)
+[![Repo](https://img.shields.io/badge/repository-private-lightgrey.svg)](README.md)
 
-spendgate is a local library and command-line tool that sits in front of an AI agent's spending. Payment code asks spendgate before money moves. spendgate answers GO, ASK_HUMAN, or STOP, and writes the decision to a hash-chained log.
+**Anyone can set a cap. We prove it stops.**
 
-It does not process payments, store cards, or call a payment provider.
+hivibes-spendgate is a framework-agnostic safety harness for agent tool calls. Caps, allowlists, identity checks, loop limits, and STOP live outside the model, so an agent cannot talk its way past them. Payment code and tool runners ask the harness before anything runs. The harness answers GO, ASK_HUMAN, or STOP and writes a hash-chained decision receipt. It does not process payments, store cards, or host a control plane.
 
-## The three controls
+The distributable package name is `hivibes-spendgate`. The import name remains `spendgate`. This repository is private and is not published to PyPI or npm.
 
-1. **Caps the agent cannot raise.** A human sets daily and monthly limits in a local config file. A request that would go over either limit is blocked. spendgate warns when a spend would reach 80% of a cap. Auto top-up is off by default, and v0.1 never raises a cap on its own.
-2. **Human approval before money moves.** A request to a new payee, or above a set amount, is held. A named human approves or declines it with a CLI command. An approval code works once and then expires.
-3. **STOP that fails closed.** One STOP call blocks further spend decisions. A backup stopper can press STOP and cannot restart. Only a named owner can restart, and that restart is logged. If config, state, or the log cannot be trusted, the answer is STOP, never GO.
+## The controls
 
-Helper and sub-agents inherit the parent's caps, approval rules, and STOP. A helper does not get a fresh budget.
+1. **Caps the agent cannot raise.** Daily and monthly limits, plus optional per-location and per-client caps. Urgent jobs that continue after STOP use a separate urgent cap.
+2. **Least privilege by default.** Unknown tools are denied. Only tools listed in config can run.
+3. **Identity, not sender labels.** An approval or spend request is judged from a verified token. A claim that the sender is inside the team, outside the team, or named `owner` never grants trust by itself.
+4. **Human approval before money moves.** A new payee, or an amount above the threshold, is held. An approval code works once and then expires.
+5. **Two-way STOP that fails closed.** STOP halts the agent and cancels queued work. Only a named owner can restart. Jobs explicitly marked urgent can keep running under the urgent cap. Loop caps stop runaway identical calls and excess steps.
+6. **Receipts.** Every decision is appended to a SHA-256 hash chain. `spendgate verify` checks the chain.
 
-## What gets logged
-
-Every decision is appended to `decisions.jsonl`:
-
-- `allowed`
-- `blocked_by_cap`
-- `held_for_approval`
-- `approved`
-- `declined`
-- `stopped`
-
-Owner restarts are logged as `restarted`. Each record carries `prev_hash` and `record_hash` (SHA-256 over canonical JSON). `spendgate verify` checks the chain. The same decisions are also exported as receipt format v1 so the free sha256-compliance-receipts verifier can read them.
-
-Do not put secrets, passwords, API keys, or card numbers in agent id, action, payee, or any other field. spendgate refuses those requests and does not write the sensitive value to the log.
+Helper agents inherit the parent's caps, approval rules, and STOP.
 
 ## Install from this repository
 
-Python 3.10 or newer. No third-party packages. This project is not published to a package registry.
+Python 3.10 or newer. Core install has no third-party packages. Adapter extras are optional.
 
 ```bash
 export PYTHONPATH=src
@@ -39,27 +34,99 @@ python3 -m spendgate init
 python3 -m unittest discover -s tests -t . -v
 ```
 
+## Quickstart: library harness
+
+```python
+from spendgate import SafetyHarness, SpendGate, ToolCall
+
+gate = SpendGate("spendgate.json", ".spendgate")
+gate.initialize()
+harness = SafetyHarness(gate)
+harness.register("echo", lambda text: text)
+
+result = harness.invoke(
+    ToolCall("buyer", "echo", {"text": "hello"}, identity_token="...", session_id="demo")
+)
+if result.ran:
+    print(result.output)
+```
+
+## Quickstart: LangChain / LangGraph
+
+```python
+from spendgate import SafetyHarness, SpendGate
+from spendgate.adapters.langchain import wrap_langgraph_tools, wrap_tools
+
+gate = SpendGate("spendgate.json", ".spendgate")
+gate.initialize()
+harness = SafetyHarness(gate)
+
+# LangChain
+safe_tools = wrap_tools(tools, harness, agent_id="buyer", identity_token="...")
+
+# LangGraph uses the same tool objects
+safe_tools = wrap_langgraph_tools(tools, harness, agent_id="buyer", identity_token="...")
+```
+
+`langchain-core` is optional. The wrapper also accepts plain callables and objects with `name` plus `invoke` or `func`.
+
+## Quickstart: OpenAI Agents SDK
+
+```python
+from spendgate import SafetyHarness, SpendGate
+from spendgate.adapters.openai_agents import wrap_function_tools
+
+gate = SpendGate("spendgate.json", ".spendgate")
+gate.initialize()
+harness = SafetyHarness(gate)
+safe_tools = wrap_function_tools(tools, harness, agent_id="buyer", identity_token="...")
+```
+
+`openai-agents` is optional. Plain functions and objects with `on_invoke_tool` both work.
+
+## Quickstart: MCP proxy
+
+Sit the proxy in front of any MCP tool server. `tools/call` is authorized before the backend sees it.
+
+```bash
+python3 -m spendgate mcp-proxy --agent buyer --token "$SPENDGATE_IDENTITY_TOKEN" \
+  --backend "python3 my_mcp_server.py"
+```
+
+The proxy speaks JSON-RPC over stdio and does not require the `mcp` package.
+
+## Recorded stop test
+
+```bash
+cd ksdrill
+export PYTHONPATH=src:../src:../action-refusal-log/src
+python3 -m ksdrill stop-test --workspace .ksdrill-stop
+```
+
+The command runs a harmless runaway loop against the harness and writes:
+
+- `.ksdrill-stop/stop-test-report.json`
+- `.ksdrill-stop/stop-test-report.md`
+- `.ksdrill-stop/drill-receipt.json`
+
+The report records what ran, when the loop cap hit, proof that queued normal work did not run, and receipt-chain verification.
+
+## Hosted vs self-hosted
+
+| | Self-hosted (this library) | Hosted |
+| --- | --- | --- |
+| Where policy runs | On your machine, outside the model | Not offered |
+| Caps, STOP, allowlist, identity | Local config and state you control | Not offered |
+| Decision receipts | Local hash-chained log | Not offered |
+| Payments / cards | Never handled | Not offered |
+| Adapters | In-process wrappers and MCP proxy | Not offered |
+| Network service | None | No hosted service |
+
 ## Configure
 
-Edit `spendgate.json`. Only a human should change caps, approvers, owners, and known payees. Amounts are integer minor units (cents for USD).
+Edit `spendgate.json`. Only a human should change caps, approvers, owners, identity hashes, and the tool allowlist. Amounts are integer minor units.
 
-```json
-{
-  "owner_ids": ["owner"],
-  "backup_stopper_ids": ["backup"],
-  "approver_ids": ["owner"],
-  "currency": "USD",
-  "daily_cap_minor": 10000,
-  "monthly_cap_minor": 50000,
-  "approval_threshold_minor": 2500,
-  "auto_top_up": false,
-  "known_payees": ["office-supplies"],
-  "agents": {
-    "buyer": {"parent_id": null},
-    "buyer-helper": {"parent_id": "buyer"}
-  }
-}
-```
+`python3 -m spendgate init` writes identity tokens to `.spendgate/identity-tokens.json` (mode 0600) and stores only SHA-256 hashes in config.
 
 A missing amount, currency, payee, or action never returns GO. The request is held for a human.
 
@@ -67,15 +134,15 @@ A missing amount, currency, payee, or action never returns GO. The request is he
 
 ```bash
 python3 -m spendgate check --agent buyer --action pay-invoice \
-  --amount-minor 500 --currency USD --payee office-supplies
+  --amount-minor 500 --currency USD --payee office-supplies --token "$TOKEN"
 
 python3 -m spendgate pending
-python3 -m spendgate approve HOLD_ID --by owner
-python3 -m spendgate decline HOLD_ID --by owner
+python3 -m spendgate approve HOLD_ID --by owner --token "$OWNER_TOKEN"
+python3 -m spendgate decline HOLD_ID --by owner --token "$OWNER_TOKEN"
 
-python3 -m spendgate stop --by owner
-python3 -m spendgate stop --by backup
-python3 -m spendgate restart --by owner
+python3 -m spendgate stop --by owner --token "$OWNER_TOKEN"
+python3 -m spendgate stop --by backup --token "$BACKUP_TOKEN"
+python3 -m spendgate restart --by owner --token "$OWNER_TOKEN"
 
 python3 -m spendgate verify
 python3 -m spendgate export-receipts
@@ -83,48 +150,23 @@ python3 -m spendgate export-receipts
 
 Exit codes for `check`: `0` GO, `10` ASK_HUMAN, `20` STOP.
 
-## Library and adapter
+`--claimed-origin internal` or `--claimed-origin external` is accepted and ignored.
 
-```python
-from spendgate import GateAdapter, SpendGate, SpendRequest
+## Related packages
 
-gate = SpendGate("spendgate.json", ".spendgate")
-gate.initialize()
-adapter = GateAdapter(gate)
+`action-refusal-log/` is a separate append-only log of actions an agent took, refused, or was blocked from taking.
 
-decision = adapter.authorize(
-    SpendRequest("buyer", "pay-invoice", 500, "USD", "office-supplies")
-)
-if decision.verdict == "GO":
-    pass  # payment code may run
-```
+`ksdrill/` runs the local STOP drill and the recorded stop test.
 
-See `examples/agent_spend.py` for a full call path. The example uses a fake payment function and does not move money.
+`dispute-case-file/` assembles one dispute into a hash-chained case file. It is not legal advice, not arbitration, and makes no rulings.
 
-## Release checksums
-
-`SHA256SUMS` lists SHA-256 hashes for the v0.1 source files and `dist/spendgate-0.1.0.tar.gz`. Rebuild and check them with:
-
-```bash
-python3 scripts/write_sha256sums.py
-sha256sum -c SHA256SUMS
-```
-
-## Limits of v0.1
+## Limits
 
 - No real payment processing, card storage, or network calls to payment providers.
 - No dashboard and no hosted service.
 - Caps and approvals are only as strong as the machine and config file the human controls.
 - A hash chain shows later edits, deletions, and reordering. It does not replace a head hash kept somewhere else.
-- This is an early local tool. It has not been production-tested.
-
-## Related package
-
-`action-refusal-log/` is a separate append-only log of actions an agent took, refused, or was blocked from taking. It can mirror spendgate decisions. See that folder's README.
-
-`ksdrill/` runs a local STOP drill against spendgate and a sample agent loop, then writes a pass or fail receipt in the action-refusal-log format.
-
-`dispute-case-file/` assembles one dispute into a hash-chained case file. A named human records any finding. It is not legal advice, not arbitration, and makes no rulings.
+- This repository is private. Do not publish the package, the repo, or a release from this tree.
 
 ## License
 
