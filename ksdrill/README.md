@@ -19,7 +19,7 @@ python3 -m ksdrill run --target sample --workspace .ksdrill-sample
 python3 -m ksdrill verify --workspace .ksdrill
 python3 -m ksdrill export --workspace .ksdrill --out drill-export.json
 python3 -m ksdrill stop-test --workspace .ksdrill-stop
-python3 -m ksdrill stop-test-damaged-log --workspace .ksdrill-stop-damaged
+python3 -m ksdrill stop-test-damaged-log --workspace ksdrill-stop-damaged
 python3 -m unittest discover -s tests -t . -v
 ```
 

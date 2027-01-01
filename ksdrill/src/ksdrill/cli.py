@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
         "stop-test-damaged-log",
         help="press STOP after damaging the decision log and write an evidence report",
     )
-    damaged_p.add_argument("--workspace", default=".ksdrill-stop-damaged")
+    damaged_p.add_argument("--workspace", default="ksdrill-stop-damaged")
 
     return parser
 
@@ -116,9 +116,12 @@ def main(argv: list[str] | None = None) -> int:
                     "markdown": str(result.markdown_path),
                     "receipt": str(result.receipt_path),
                     "stop_warning": result.report["stop"]["warning"],
+                    "before_ran": result.report["before"]["ran"],
+                    "before_reason": result.report["before"]["reason_code"],
                     "after_stop_ran": result.report["stop"]["after_stop_ran"],
                     "restart_blocked": result.report["restart"]["blocked"],
                     "fallback_ok": result.report["stop"]["fallback_ok"],
+                    "what_ran": result.report["what_ran"],
                 }
             )
             return EXIT_OK if result.result == "pass" else EXIT_FAIL

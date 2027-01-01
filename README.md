@@ -121,7 +121,7 @@ The report records what ran, when the loop cap hit, proof that queued normal wor
 To demonstrate STOP under a damaged decision log:
 
 ```bash
-python3 -m ksdrill stop-test-damaged-log --workspace .ksdrill-stop-damaged
+python3 -m ksdrill stop-test-damaged-log --workspace ksdrill-stop-damaged
 ```
 
 That command damages the decision log, presses STOP, checks that later work stays blocked, and checks that restart stays blocked until human review.

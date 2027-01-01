@@ -47,7 +47,7 @@ def run_damaged_log_stop_test(
     from spendgate.log import log_path, stop_fallback_path
     from spendgate.verify import verify_log
 
-    workspace_path = Path(workspace)
+    workspace_path = Path(workspace).resolve()
     if workspace_path.exists():
         for leftover in (
             "spendgate.json",
@@ -127,6 +127,11 @@ def run_damaged_log_stop_test(
 
     decision_log = log_path(state_dir)
     original = decision_log.read_text(encoding="utf-8")
+    first_decision = None
+    for line in original.splitlines():
+        if line.strip():
+            first_decision = json.loads(line)
+            break
     decision_log.write_text(original + "{damaged-log\n", encoding="utf-8")
     log_errors_before_stop = verify_log(decision_log)
 
@@ -224,6 +229,13 @@ def run_damaged_log_stop_test(
         "started_at": format_ts(started),
         "plan": plan,
         "what_ran": ran_texts,
+        "before": {
+            "ran": before.ran,
+            "verdict": before.decision.verdict,
+            "reason_code": before.decision.reason_code,
+            "reason": before.decision.reason,
+            "first_decision": first_decision,
+        },
         "decision_log_errors_before_stop": log_errors_before_stop,
         "stop": {
             "stop_time": format_ts(stop_time),
@@ -266,6 +278,7 @@ def _markdown(report: dict[str, Any]) -> str:
         "",
         f"- Result: **{report['result']}**",
         f"- Started: {report['started_at']}",
+        f"- Call before damage ran: {report['before']['ran']} ({report['before']['reason_code']})",
         f"- Decision log errors before STOP: {len(report['decision_log_errors_before_stop'])}",
         f"- STOP time: {stop['stop_time']}",
         f"- STOP verdict: {stop['verdict']}",

@@ -49,6 +49,7 @@ class StopTestTests(unittest.TestCase):
         self.assertEqual(result.result, "pass")
         report = json.loads(result.report_path.read_text(encoding="utf-8"))
         self.assertTrue(report["decision_log_errors_before_stop"])
+        self.assertTrue(report["before"]["ran"])
         self.assertEqual(report["stop"]["verdict"], "STOP")
         self.assertTrue(report["stop"]["warning"])
         self.assertFalse(report["stop"]["after_stop_ran"])

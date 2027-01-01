@@ -11,6 +11,7 @@ venv/
 .spendgate-example/
 .ksdrill-stop/
 .ksdrill-stop-damaged/
+ksdrill-stop-damaged/
 .ksdrill/
 .ksdrill-sample/
 .ksdrill-example/
