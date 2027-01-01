@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,12 +8,18 @@ version = "0.1.0"
 description = "Append-only hash-chained log of agent actions taken, refused, or blocked."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Hi Vibes LLC" }]
 dependencies = []
 
 [project.scripts]
 action-refusal-log = "action_refusal_log.cli:main"
+
+[project.urls]
+Homepage = "https://hivibesllc.com"
+Repository = "https://github.com/mrdiamondhands/hivibes-spendgate/tree/main/action-refusal-log"
+Issues = "https://github.com/mrdiamondhands/hivibes-spendgate/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

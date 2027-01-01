@@ -3,7 +3,7 @@ __pycache__/
 *.egg-info/
 .eggs/
 dist/*
-!dist/spendgate-0.1.0.tar.gz
+!dist/spendgate-0.2.0.tar.gz
 build/
 .venv/
 venv/

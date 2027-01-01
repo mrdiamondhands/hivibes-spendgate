@@ -13,7 +13,7 @@ ARCHIVE = DIST / "ksdrill-0.1.0.tar.gz"
 SUMS = ROOT / "SHA256SUMS"
 
 INCLUDE_DIRS = ["src", "examples", "scripts", "tests"]
-INCLUDE_FILES = ["LICENSE", "NOTICE", "README.md", "pyproject.toml"]
+INCLUDE_FILES = ["LICENSE", "README.md", "pyproject.toml"]
 
 
 def sha256_file(path: Path) -> str:

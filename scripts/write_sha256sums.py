@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write SHA256SUMS for the v0.1 source release artifacts."""
+"""Write SHA256SUMS for the v0.2 source release artifacts."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-ARCHIVE = DIST / "spendgate-0.1.0.tar.gz"
+ARCHIVE = DIST / "spendgate-0.2.0.tar.gz"
 SUMS = ROOT / "SHA256SUMS"
 
 INCLUDE_DIRS = ["src", "examples", "schemas", "scripts", "tests"]
-INCLUDE_FILES = ["LICENSE", "NOTICE", "README.md", "pyproject.toml"]
+INCLUDE_FILES = ["LICENSE", "README.md", "pyproject.toml"]
 
 
 def sha256_file(path: Path) -> str:
@@ -39,9 +39,9 @@ def main() -> None:
         ARCHIVE.unlink()
     with tarfile.open(ARCHIVE, "w:gz") as tar:
         for path in iter_release_files():
-            tar.add(path, arcname=str(Path("spendgate-0.1.0") / path.relative_to(ROOT)))
+            tar.add(path, arcname=str(Path("spendgate-0.2.0") / path.relative_to(ROOT)))
     lines = [f"{sha256_file(path)}  {path.relative_to(ROOT).as_posix()}" for path in iter_release_files()]
-    lines.append(f"{sha256_file(ARCHIVE)}  dist/spendgate-0.1.0.tar.gz")
+    lines.append(f"{sha256_file(ARCHIVE)}  dist/spendgate-0.2.0.tar.gz")
     SUMS.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {SUMS} ({len(lines)} entries)")
 

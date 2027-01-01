@@ -81,4 +81,6 @@ sha256sum -c SHA256SUMS
 
 ## License
 
-Apache License 2.0. Copyright 2026 Hi Vibes LLC. See `LICENSE` and `NOTICE`.
+MIT License. Copyright (c) 2026-2027 Hi Vibes LLC. See `LICENSE`.
+
+[Hi Vibes LLC](https://hivibesllc.com) · [Source on GitHub](https://github.com/mrdiamondhands/hivibes-spendgate/tree/main/dispute-case-file)

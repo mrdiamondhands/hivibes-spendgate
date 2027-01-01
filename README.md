@@ -1,17 +1,17 @@
 # hivibes-spendgate
 
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
-[![Package](https://img.shields.io/badge/package-hivibes--spendgate-informational.svg)](pyproject.toml)
-[![PyPI](https://img.shields.io/badge/PyPI-not%20published-lightgrey.svg)](pyproject.toml)
-[![Registry](https://img.shields.io/badge/npm-not%20published-lightgrey.svg)](pyproject.toml)
-[![Repo](https://img.shields.io/badge/repository-private-lightgrey.svg)](README.md)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/mrdiamondhands/hivibes-spendgate/blob/main/LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://github.com/mrdiamondhands/hivibes-spendgate/blob/main/pyproject.toml)
+[![Package](https://img.shields.io/badge/package-hivibes--spendgate-informational.svg)](https://github.com/mrdiamondhands/hivibes-spendgate/blob/main/pyproject.toml)
+[![PyPI](https://img.shields.io/pypi/v/hivibes-spendgate.svg)](https://pypi.org/project/hivibes-spendgate/)
+[![Registry](https://img.shields.io/badge/npm-not%20published-lightgrey.svg)](https://github.com/mrdiamondhands/hivibes-spendgate/blob/main/pyproject.toml)
+[![Repo](https://img.shields.io/badge/GitHub-mrdiamondhands%2Fhivibes--spendgate-black.svg)](https://github.com/mrdiamondhands/hivibes-spendgate)
 
 **Anyone can set a cap. We prove it stops.**
 
 hivibes-spendgate is a framework-agnostic safety harness for agent tool calls. Caps, allowlists, identity checks, loop limits, and STOP live outside the model, so an agent cannot talk its way past them. Payment code and tool runners ask the harness before anything runs. The harness answers GO, ASK_HUMAN, or STOP and writes a hash-chained decision receipt. It does not process payments, store cards, or host a control plane.
 
-The distributable package name is `hivibes-spendgate`. The import name remains `spendgate`. This repository is private and is not published to PyPI or npm.
+The distributable package name is `hivibes-spendgate`. The import name remains `spendgate`. Install it from [PyPI](https://pypi.org/project/hivibes-spendgate/): `pip install hivibes-spendgate`. Source code is on [GitHub](https://github.com/mrdiamondhands/hivibes-spendgate).
 
 ## The controls
 
@@ -166,8 +166,9 @@ Exit codes for `check`: `0` GO, `10` ASK_HUMAN, `20` STOP.
 - No dashboard and no hosted service.
 - Caps and approvals are only as strong as the machine and config file the human controls.
 - A hash chain shows later edits, deletions, and reordering. It does not replace a head hash kept somewhere else.
-- This repository is private. Do not publish the package, the repo, or a release from this tree.
 
 ## License
 
-Apache License 2.0. Copyright 2026 Hi Vibes LLC. See `LICENSE` and `NOTICE`.
+MIT License. Copyright (c) 2026-2027 Hi Vibes LLC. See `LICENSE`.
+
+[Hi Vibes LLC](https://hivibesllc.com) · [Source on GitHub](https://github.com/mrdiamondhands/hivibes-spendgate)
