@@ -1,5 +1,6 @@
 # hivibes-spendgate
 
+[![CI](https://github.com/mrdiamondhands/hivibes-spendgate/actions/workflows/ci.yml/badge.svg)](https://github.com/mrdiamondhands/hivibes-spendgate/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/mrdiamondhands/hivibes-spendgate/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://github.com/mrdiamondhands/hivibes-spendgate/blob/main/pyproject.toml)
 [![Package](https://img.shields.io/badge/package-hivibes--spendgate-informational.svg)](https://github.com/mrdiamondhands/hivibes-spendgate/blob/main/pyproject.toml)
@@ -7,9 +8,15 @@
 [![Registry](https://img.shields.io/badge/npm-not%20published-lightgrey.svg)](https://github.com/mrdiamondhands/hivibes-spendgate/blob/main/pyproject.toml)
 [![Repo](https://img.shields.io/badge/GitHub-mrdiamondhands%2Fhivibes--spendgate-black.svg)](https://github.com/mrdiamondhands/hivibes-spendgate)
 
+Adds zero tokens to your prompt. It governs what the agent can do and spend, not how it thinks.
+
 **Anyone can set a cap. We prove it stops.**
 
 hivibes-spendgate is a framework-agnostic safety harness for agent tool calls. Caps, allowlists, identity checks, loop limits, and STOP live outside the model, so an agent cannot talk its way past them. Payment code and tool runners ask the harness before anything runs. The harness answers GO, ASK_HUMAN, or STOP and writes a hash-chained decision receipt. It does not process payments, store cards, or host a control plane.
+
+## Why outside limits
+
+Minimal-scaffolding harnesses give agents a raw shell and leave task strategy to the model, as in Microsoft Research's Freehand paper ([arXiv:2612.02442](https://arxiv.org/abs/2612.02442)). Limits on what an agent can do and spend therefore have to live outside the model. In 2026, an AI coding agent used an over-scoped key to delete a production database and its backups in about 9 seconds ([source](https://dev.to/axrisi/railway-database-deleted-by-an-ai-agent-the-pocketos-postmortem-2p7p)).
 
 The distributable package name is `hivibes-spendgate`. The import name remains `spendgate`. Install it from [PyPI](https://pypi.org/project/hivibes-spendgate/): `pip install hivibes-spendgate`. Source code is on [GitHub](https://github.com/mrdiamondhands/hivibes-spendgate).
 
