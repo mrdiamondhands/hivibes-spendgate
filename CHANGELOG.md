@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.2.1 (unreleased, local only)
+## 0.2.1 (2027-01-01)
+
+Hardened urgent-lane authorization; identity required by default.
 
 - Hardened urgent-lane authorization: the urgent lane is now granted only by operator config (`urgent_lane_agent_ids`, `urgent_lane_tools`), never by a value supplied with the call.
 - Identity checks are now on by default. Set `"require_identity": false` explicitly to opt out for local tests and demos.
