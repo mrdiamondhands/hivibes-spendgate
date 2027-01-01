@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  tests:
+    name: tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: spendgate tests
+        run: |
+          export PYTHONPATH=src
+          python -m unittest discover -s tests -t . -v
+
+      - name: ksdrill tests
+        working-directory: ksdrill
+        run: |
+          export PYTHONPATH=src:../src:../action-refusal-log/src
+          python -m unittest discover -s tests -t . -v
+
+      - name: action-refusal-log tests
+        working-directory: action-refusal-log
+        run: |
+          export PYTHONPATH=src
+          python -m unittest discover -s tests -t . -v
+
+      - name: dispute-case-file tests
+        working-directory: dispute-case-file
+        run: |
+          export PYTHONPATH=src
+          python -m unittest discover -s tests -t . -v
+
+  stop-test:
+    name: ksdrill stop test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run ksdrill stop test
+        working-directory: ksdrill
+        run: |
+          export PYTHONPATH=src:../src:../action-refusal-log/src
+          python -m ksdrill stop-test --workspace .ksdrill-stop
+
+      - name: Upload stop test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ksdrill-stop-test-report
+          path: |
+            ksdrill/.ksdrill-stop/stop-test-report.json
+            ksdrill/.ksdrill-stop/stop-test-report.md
+            ksdrill/.ksdrill-stop/drill-receipt.json
+          if-no-files-found: error
