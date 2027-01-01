@@ -133,6 +133,10 @@ The report records what ran, when the loop cap hit, proof that queued normal wor
 
 Edit `spendgate.json`. Only a human should change caps, approvers, owners, identity hashes, and the tool allowlist. Amounts are integer minor units.
 
+`examples/config.example.json` and `spendgate.config.example_config()` require identity and contain placeholder identity hashes. Replace each placeholder before use: generate a separate random token for each person and agent, and store only its SHA-256 hex digest in `identity_hashes`, for example with `python3 -c 'import secrets, hashlib; t=secrets.token_urlsafe(24); print(t); print(hashlib.sha256(t.encode()).hexdigest())'`. The example scripts generate their own throwaway demo tokens.
+
+The payment adapter takes the operator-bound tokens as `GateAdapter(gate, identity_tokens={"buyer": "..."})`.
+
 `python3 -m spendgate init` writes identity tokens to `.spendgate/identity-tokens.json` (mode 0600) and stores only SHA-256 hashes in config.
 
 A missing amount, currency, payee, or action never returns GO. The request is held for a human.

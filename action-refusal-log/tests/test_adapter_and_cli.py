@@ -60,15 +60,19 @@ class AdapterAndCliTests(unittest.TestCase):
         sys.path.insert(0, str(SPENDGATE_SRC))
         from spendgate.config import example_config
         from spendgate.engine import SpendGate
+        from spendgate.identity import hash_token, new_token
 
         config_path = self.root / "spendgate.json"
-        config_path.write_text(json.dumps(example_config(), indent=2) + "\n", encoding="utf-8")
+        buyer_token, owner_token = new_token(), new_token()
+        config = example_config()
+        config["identity_hashes"] = {"buyer": hash_token(buyer_token), "owner": hash_token(owner_token)}
+        config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         gate = SpendGate(config_path, self.root / "gate-state")
         gate.initialize()
-        allowed = gate.check("buyer", "pay-invoice", 100, "USD", "office-supplies")
-        blocked = gate.check("buyer", "pay-invoice", 20000, "USD", "office-supplies")
-        held = gate.check("buyer", "pay-invoice", 100, "USD", "new-vendor")
-        approved = gate.approve(held.hold_id, "owner")
+        allowed = gate.check("buyer", "pay-invoice", 100, "USD", "office-supplies", identity_token=buyer_token)
+        blocked = gate.check("buyer", "pay-invoice", 20000, "USD", "office-supplies", identity_token=buyer_token)
+        held = gate.check("buyer", "pay-invoice", 100, "USD", "new-vendor", identity_token=buyer_token)
+        approved = gate.approve(held.hold_id, "owner", identity_token=owner_token)
         self.mirror.mirror(allowed)
         self.mirror.mirror(blocked)
         self.mirror.mirror(held)

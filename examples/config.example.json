@@ -1,9 +1,15 @@
 {
   "schema_version": "0.2",
   "tenant_id": "local",
-  "owner_ids": ["owner"],
-  "backup_stopper_ids": ["backup"],
-  "approver_ids": ["owner"],
+  "owner_ids": [
+    "owner"
+  ],
+  "backup_stopper_ids": [
+    "backup"
+  ],
+  "approver_ids": [
+    "owner"
+  ],
   "currency": "USD",
   "daily_cap_minor": 10000,
   "monthly_cap_minor": 50000,
@@ -11,28 +17,56 @@
   "approval_ttl_seconds": 900,
   "warn_at_percent": 80,
   "auto_top_up": false,
-  "known_payees": ["office-supplies"],
+  "known_payees": [
+    "office-supplies"
+  ],
   "agents": {
-    "buyer": {"parent_id": null},
-    "buyer-helper": {"parent_id": "buyer"}
+    "buyer": {
+      "parent_id": null
+    },
+    "buyer-helper": {
+      "parent_id": "buyer"
+    }
   },
-  "require_identity": false,
-  "identity_hashes": {},
+  "_comment_identity": "Identity checks are required. Replace every placeholder in identity_hashes before use. Easiest: run 'python3 -m spendgate init', which creates separate random tokens and stores only their hashes. By hand, generate one token per person or agent: python3 -c 'import secrets, hashlib; t=secrets.token_urlsafe(24); print(t); print(hashlib.sha256(t.encode()).hexdigest())'. Put only the hash in identity_hashes and keep the token private. Set require_identity to false only for local tests and demos.",
+  "require_identity": true,
+  "identity_hashes": {
+    "owner": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
+    "backup": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
+    "buyer": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
+    "buyer-helper": "REPLACE_WITH_SHA256_HEX_OF_TOKEN"
+  },
   "deny_unknown_tools": true,
   "tools": {
-    "pay": {"spend": true},
-    "pay-invoice": {"spend": true},
-    "search": {"spend": false},
-    "echo": {"spend": false}
+    "pay": {
+      "spend": true
+    },
+    "pay-invoice": {
+      "spend": true
+    },
+    "search": {
+      "spend": false
+    },
+    "echo": {
+      "spend": false
+    }
   },
   "max_steps_per_session": 25,
   "max_identical_calls": 3,
   "location_caps": {
-    "store-1": {"daily_cap_minor": 2000, "monthly_cap_minor": 8000}
+    "store-1": {
+      "daily_cap_minor": 2000,
+      "monthly_cap_minor": 8000
+    }
   },
   "client_caps": {
-    "acme": {"daily_cap_minor": 3000, "monthly_cap_minor": 10000}
+    "acme": {
+      "daily_cap_minor": 3000,
+      "monthly_cap_minor": 10000
+    }
   },
   "urgent_daily_cap_minor": 1000,
-  "urgent_monthly_cap_minor": 3000
+  "urgent_monthly_cap_minor": 3000,
+  "urgent_lane_agent_ids": [],
+  "urgent_lane_tools": []
 }

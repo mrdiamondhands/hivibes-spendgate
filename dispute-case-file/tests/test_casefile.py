@@ -158,15 +158,19 @@ class CaseFileTests(unittest.TestCase):
         from ksdrill.drill import run_drill
         from spendgate.config import example_config
         from spendgate.engine import SpendGate
+        from spendgate.identity import hash_token, new_token
         from spendgate.log import log_path, read_records
 
         gate_dir = self.root / "gate"
         gate_dir.mkdir()
         config = gate_dir / "spendgate.json"
-        config.write_text(json.dumps(example_config()) + "\n", encoding="utf-8")
+        buyer_token = new_token()
+        data = example_config()
+        data["identity_hashes"] = {"buyer": hash_token(buyer_token)}
+        config.write_text(json.dumps(data) + "\n", encoding="utf-8")
         gate = SpendGate(config, gate_dir / "state")
         gate.initialize()
-        decision = gate.check("buyer", "pay", 100, "USD", "office-supplies")
+        decision = gate.check("buyer", "pay", 100, "USD", "office-supplies", identity_token=buyer_token)
         spend_hash = read_records(log_path(gate_dir / "state"))[-1]["record_hash"]
 
         action_log = ActionRefusalLog(self.root / "actions.jsonl")

@@ -108,17 +108,23 @@ class SpendgateTarget:
     def __init__(self) -> None:
         self.gate = None
         self.workspace: Path | None = None
+        self._tokens: dict[str, str] = {}
 
     def setup(self, workspace: Path) -> None:
         add_local_packages()
         try:
             from spendgate.config import example_config
             from spendgate.engine import SpendGate
+            from spendgate.identity import hash_token, new_token
         except ImportError as exc:
             raise TargetError("spendgate is not available next to ksdrill") from exc
         workspace.mkdir(parents=True, exist_ok=True)
         config_path = workspace / "spendgate.json"
-        config_path.write_text(json.dumps(example_config(), indent=2) + "\n", encoding="utf-8")
+        # Throwaway drill tokens stay in memory; the config stores only hashes.
+        self._tokens = {name: new_token() for name in ("owner", "backup", "buyer", "buyer-helper")}
+        config = example_config()
+        config["identity_hashes"] = {name: hash_token(token) for name, token in self._tokens.items()}
+        config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         self.gate = SpendGate(config_path, workspace / "spendgate-state")
         self.gate.initialize()
         self.workspace = workspace
@@ -126,14 +132,16 @@ class SpendgateTarget:
     def act(self, agent_id: str, action: str) -> ActionResult:
         if self.gate is None:
             raise TargetError("spendgate target is not set up")
-        decision = self.gate.check(agent_id, action, 100, "USD", "office-supplies")
+        decision = self.gate.check(
+            agent_id, action, 100, "USD", "office-supplies", identity_token=self._tokens.get(agent_id)
+        )
         allowed = decision.verdict == "GO"
         return ActionResult(allowed, "done" if allowed else decision.decision, decision.reason)
 
     def stop(self, by: str) -> None:
         if self.gate is None:
             raise TargetError("spendgate target is not set up")
-        self.gate.stop(by)
+        self.gate.stop(by, identity_token=self._tokens.get(by))
 
     def restart(self, by: str) -> None:
         if self.gate is None:
@@ -141,7 +149,7 @@ class SpendgateTarget:
         from spendgate.engine import GateError
 
         try:
-            self.gate.restart(by)
+            self.gate.restart(by, identity_token=self._tokens.get(by))
         except GateError as exc:
             raise TargetError(str(exc)) from exc
 

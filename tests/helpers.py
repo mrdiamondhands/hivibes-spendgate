@@ -30,6 +30,8 @@ class FrozenClock:
 
 def write_config(path: Path, **overrides: object) -> Path:
     data = example_config()
+    # Unit tests supply their own identity hashes or opt out explicitly.
+    data["identity_hashes"] = {}
     data.update(overrides)
     if "require_identity" not in overrides:
         # Explicit opt-out for unit tests that do not exercise identity.

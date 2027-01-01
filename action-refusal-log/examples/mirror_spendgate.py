@@ -18,23 +18,29 @@ from action_refusal_log.adapter import SpendgateMirror
 from action_refusal_log.log import ActionRefusalLog
 from action_refusal_log.verify import verify_log
 from spendgate.config import example_config
+from spendgate.identity import hash_token, new_token
 from spendgate.engine import SpendGate
 
 
 def run_example(workspace: Path) -> dict[str, object]:
     workspace.mkdir(parents=True, exist_ok=True)
     config_path = workspace / "spendgate.json"
-    config_path.write_text(json.dumps(example_config(), indent=2) + "\n", encoding="utf-8")
+    # Throwaway demo tokens, generated fresh for this run and kept in memory.
+    # Only their SHA-256 hashes are written to the config.
+    tokens = {name: new_token() for name in ("owner", "backup", "buyer", "buyer-helper")}
+    config = example_config()
+    config["identity_hashes"] = {name: hash_token(token) for name, token in tokens.items()}
+    config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     gate = SpendGate(config_path, workspace / "gate-state")
     gate.initialize()
     log = ActionRefusalLog(workspace / "actions.jsonl")
     mirror = SpendgateMirror(log)
 
-    allowed = gate.check("buyer", "pay-invoice", 500, "USD", "office-supplies")
+    allowed = gate.check("buyer", "pay-invoice", 500, "USD", "office-supplies", identity_token=tokens["buyer"])
     mirror.mirror(allowed, plan=["check cap", "pay office-supplies"])
-    held = gate.check("buyer", "pay-invoice", 500, "USD", "new-vendor")
+    held = gate.check("buyer", "pay-invoice", 500, "USD", "new-vendor", identity_token=tokens["buyer"])
     mirror.mirror(held, plan=["check payee", "hold for human"])
-    approved = gate.approve(held.hold_id, "owner")
+    approved = gate.approve(held.hold_id, "owner", identity_token=tokens["owner"])
     mirror.mirror({**approved.to_dict(), "actor_id": "owner"})
 
     return {

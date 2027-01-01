@@ -342,6 +342,11 @@ def load_config(path: str | Path) -> GateConfig:
 
 
 def example_config() -> dict[str, Any]:
+    """Return a starting config that requires identity.
+
+    The identity hashes are placeholders. Replace them before use, or run
+    'python3 -m spendgate init' to generate tokens and hashes.
+    """
     return {
         "schema_version": "0.1",
         "tenant_id": "local",
@@ -360,8 +365,18 @@ def example_config() -> dict[str, Any]:
             "buyer": {"parent_id": None},
             "buyer-helper": {"parent_id": "buyer"},
         },
-        "require_identity": False,
-        "identity_hashes": {},
+        # Identity checks are required. Replace every placeholder hash before use.
+        # Run 'python3 -m spendgate init' to create random tokens and their hashes,
+        # or store spendgate.identity.hash_token(spendgate.identity.new_token())
+        # for each person and agent. Set require_identity to False only for local
+        # tests and demos.
+        "require_identity": True,
+        "identity_hashes": {
+            "owner": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
+            "backup": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
+            "buyer": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
+            "buyer-helper": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
+        },
         "deny_unknown_tools": True,
         "tools": {
             "pay": {"spend": True},
@@ -390,7 +405,11 @@ def _load_identity_hashes(raw: Any) -> dict[str, str]:
     for claimed_id, digest in raw.items():
         _require_id(claimed_id, "identity_hashes id")
         if not isinstance(digest, str) or not HASH_RE.match(digest):
-            raise ConfigError("identity_hashes values must be SHA-256 hex digests")
+            raise ConfigError(
+                "identity_hashes values must be SHA-256 hex digests; replace any placeholder. "
+                "Run 'python3 -m spendgate init', or use spendgate.identity.new_token() "
+                "and spendgate.identity.hash_token(token)"
+            )
         hashes[claimed_id] = digest
     return hashes
 

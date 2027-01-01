@@ -28,8 +28,15 @@ class SpendAdapter(Protocol):
 class GateAdapter:
     """Default adapter: ask the local gate, and refuse anything other than GO."""
 
-    def __init__(self, gate: SpendGate) -> None:
+    def __init__(
+        self,
+        gate: SpendGate,
+        *,
+        identity_tokens: dict[str, str] | None = None,
+    ) -> None:
+        """identity_tokens maps each agent id to the token the operator bound to it."""
         self.gate = gate
+        self._identity_tokens = dict(identity_tokens or {})
 
     def authorize(self, request: SpendRequest) -> Decision:
         return self.gate.check(
@@ -39,6 +46,7 @@ class GateAdapter:
             currency=request.currency,
             payee=request.payee,
             approval_id=request.approval_id,
+            identity_token=self._identity_tokens.get(request.agent_id),
         )
 
     def require_go(self, request: SpendRequest) -> Decision:
