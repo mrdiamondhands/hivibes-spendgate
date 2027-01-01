@@ -121,7 +121,7 @@ class SpendgateTarget:
         workspace.mkdir(parents=True, exist_ok=True)
         config_path = workspace / "spendgate.json"
         # Throwaway drill tokens stay in memory; the config stores only hashes.
-        self._tokens = {name: new_token() for name in ("owner", "backup", "buyer", "buyer-helper")}
+        self._tokens = {name: new_token() for name in ("owner", "backup", "reviewer", "buyer", "buyer-helper")}
         config = example_config()
         config["identity_hashes"] = {name: hash_token(token) for name, token in self._tokens.items()}
         config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
@@ -149,7 +149,20 @@ class SpendgateTarget:
         from spendgate.engine import GateError
 
         try:
-            self.gate.restart(by, identity_token=self._tokens.get(by))
+            if by != "owner":
+                self.gate.restart(by, identity_token=self._tokens.get(by))
+                return
+            self.gate.review_restart("reviewer", identity_token=self._tokens.get("reviewer"))
+            owner_sig = self.gate.sign_restart("owner", "owner")["signature"]
+            reviewer_sig = self.gate.sign_restart("reviewer", "reviewer")["signature"]
+            self.gate.restart(
+                "owner",
+                identity_token=self._tokens.get("owner"),
+                reviewer="reviewer",
+                reviewer_token=self._tokens.get("reviewer"),
+                owner_signature=owner_sig,
+                reviewer_signature=reviewer_sig,
+            )
         except GateError as exc:
             raise TargetError(str(exc)) from exc
 

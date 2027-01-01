@@ -66,6 +66,12 @@ jobs:
           export PYTHONPATH=src:../src:../action-refusal-log/src
           python -m ksdrill stop-test-damaged-log --workspace ksdrill-stop-damaged
 
+      - name: Run ksdrill lockdown drill
+        working-directory: ksdrill
+        run: |
+          export PYTHONPATH=src:../src:../action-refusal-log/src
+          python -m ksdrill lockdown --workspace ksdrill-lockdown --timeout 2
+
       - name: Upload stop test report
         if: always()
         uses: actions/upload-artifact@v4
@@ -78,4 +84,6 @@ jobs:
             ksdrill/ksdrill-stop-damaged/damaged-log-stop-report.json
             ksdrill/ksdrill-stop-damaged/damaged-log-stop-report.md
             ksdrill/ksdrill-stop-damaged/drill-receipt.json
+            ksdrill/ksdrill-lockdown/lockdown-drill-record.json
+            ksdrill/ksdrill-lockdown/drill-receipt.json
           if-no-files-found: error

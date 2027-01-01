@@ -190,7 +190,8 @@ def run_damaged_log_stop_test(
         and fallback.exists()
         and not fallback_errors
         and bool(fallback_records)
-        and fallback_records[-1].get("decision") == "stopped"
+        and any(record.get("decision") == "stopped" for record in fallback_records)
+        and any(record.get("decision") == "rollcall" for record in fallback_records)
     )
 
     log.append(

@@ -11,7 +11,7 @@ from spendgate.cli import EXIT_GO, EXIT_STOP, EXIT_STOP_LOG_DAMAGED, main
 from spendgate.engine import GateError
 from spendgate.log import log_path, read_records, stop_fallback_path
 from spendgate.verify import verify_log
-from tests.helpers import make_gate, write_config
+from tests.helpers import make_gate, two_person_restart, write_config
 
 
 class StopTests(unittest.TestCase):
@@ -54,7 +54,7 @@ class StopTests(unittest.TestCase):
     def test_owner_restart_is_logged_and_allows_spend(self) -> None:
         gate, _ = make_gate(self.root)
         gate.stop("owner")
-        restarted = gate.restart("owner")
+        restarted = two_person_restart(gate)
         self.assertEqual(restarted.decision, "restarted")
         records = read_records(log_path(self.root / "state"))
         self.assertEqual(records[-1]["decision"], "restarted")
@@ -114,11 +114,13 @@ class StopTests(unittest.TestCase):
         self.assertTrue(fallback.exists())
         self.assertEqual(verify_log(fallback), [])
         records = read_records(fallback)
-        self.assertEqual(records[-1]["decision"], "stopped")
-        self.assertEqual(records[-1]["actor_id"], "owner")
-        self.assertEqual(records[-1]["channel"], "stop_fallback")
+        stopped = [record for record in records if record["decision"] == "stopped"]
+        self.assertTrue(stopped)
+        self.assertEqual(stopped[-1]["actor_id"], "owner")
+        self.assertEqual(stopped[-1]["channel"], "stop_fallback")
+        self.assertTrue(any(record["decision"] == "rollcall" for record in records))
         with self.assertRaises(Exception) as caught:
-            gate.restart("owner")
+            two_person_restart(gate)
         self.assertIn("log", str(caught.exception).lower())
         still_blocked = gate.check("buyer", "pay", 100, "USD", "office-supplies")
         self.assertEqual(still_blocked.verdict, "STOP")
@@ -161,7 +163,7 @@ class StopTests(unittest.TestCase):
             restarted_blocked = gate.check("buyer", "pay", 10, "USD", "office-supplies")
             self.assertEqual(restarted_blocked.verdict, "STOP")
             with self.assertRaises(Exception) as caught:
-                gate.restart("owner")
+                two_person_restart(gate)
             self.assertIn("review", str(caught.exception).lower())
         finally:
             os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
@@ -182,7 +184,9 @@ class StopTests(unittest.TestCase):
         decision = gate.stop("owner")
         self.assertIsNone(decision.warning)
         records = read_records(log_path(self.root / "state"))
-        self.assertEqual(records[-1]["decision"], "stopped")
+        decisions = [record["decision"] for record in records]
+        self.assertIn("stopped", decisions)
+        self.assertIn("rollcall", decisions)
         self.assertFalse(stop_fallback_path(self.root / "state").exists())
 
     def test_restart_blocked_when_log_is_damaged(self) -> None:
@@ -191,7 +195,7 @@ class StopTests(unittest.TestCase):
         path = log_path(self.root / "state")
         path.write_text(path.read_text(encoding="utf-8") + "{not-json\n", encoding="utf-8")
         with self.assertRaises(Exception):
-            gate.restart("owner")
+            two_person_restart(gate)
         blocked = gate.check("buyer", "pay", 100, "USD", "office-supplies")
         self.assertEqual(blocked.verdict, "STOP")
 
@@ -214,7 +218,10 @@ class StopTests(unittest.TestCase):
             EXIT_STOP,
         )
         self.assertTrue(stop_fallback_path(state).exists())
-        self.assertEqual(main(["restart", *common, "--by", "owner"]), EXIT_STOP)
+        self.assertEqual(
+            main(["restart", *common, "--by", "owner", "--reviewer", "reviewer"]),
+            EXIT_STOP,
+        )
 
 
 if __name__ == "__main__":

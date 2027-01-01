@@ -10,6 +10,9 @@
   "approver_ids": [
     "owner"
   ],
+  "reviewer_ids": [
+    "reviewer"
+  ],
   "currency": "USD",
   "daily_cap_minor": 10000,
   "monthly_cap_minor": 50000,
@@ -34,7 +37,8 @@
     "owner": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
     "backup": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
     "buyer": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
-    "buyer-helper": "REPLACE_WITH_SHA256_HEX_OF_TOKEN"
+    "buyer-helper": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
+    "reviewer": "REPLACE_WITH_SHA256_HEX_OF_TOKEN"
   },
   "deny_unknown_tools": true,
   "tools": {
@@ -68,5 +72,8 @@
   "urgent_daily_cap_minor": 1000,
   "urgent_monthly_cap_minor": 3000,
   "urgent_lane_agent_ids": [],
-  "urgent_lane_tools": []
+  "urgent_lane_tools": [],
+  "fleet_register": ["buyer", "buyer-helper"],
+  "rollcall_interval_minutes": 15,
+  "fleet_stop_timeout_seconds": 5
 }

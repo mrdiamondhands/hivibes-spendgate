@@ -7,7 +7,7 @@ from pathlib import Path
 from spendgate.engine import GateError
 from spendgate.harness import SafetyHarness, ToolCall
 from spendgate.identity import hash_token
-from tests.helpers import URGENT_LANE_AGENT, make_gate, urgent_lane_agents
+from tests.helpers import URGENT_LANE_AGENT, make_gate, two_person_restart, urgent_lane_agents
 from tests.test_identity import TOKENS, identity_overrides
 
 
@@ -59,7 +59,7 @@ class HarnessTests(unittest.TestCase):
             harness.restart("backup")
         with self.assertRaises(GateError):
             harness.restart("")
-        harness.restart("owner")
+        two_person_restart(harness.gate)
         result = harness.invoke(ToolCall("buyer", "echo", {"text": "after-restart"}))
         self.assertTrue(result.ran)
 

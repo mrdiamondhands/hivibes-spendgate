@@ -21,6 +21,7 @@ EXIT_STOP = 20
 EXIT_USAGE = 2
 EXIT_VERIFY_FAIL = 1
 EXIT_STOP_LOG_DAMAGED = 21
+EXIT_FLEET_UNCONFIRMED = 22
 
 TOKEN_FILE = "identity-tokens.json"
 
@@ -85,11 +86,47 @@ def build_parser() -> argparse.ArgumentParser:
     stop_p.add_argument("--by", required=True)
     stop_p.add_argument("--agent", default=None, help="stop one agent and its helpers; omit for all")
 
-    restart_p = sub.add_parser("restart", help="named owner restarts after STOP")
+    restart_p = sub.add_parser("restart", help="two-person restart after STOP: reviewer and owner")
     _add_common(restart_p)
     _add_identity(restart_p)
-    restart_p.add_argument("--by", required=True)
+    restart_p.add_argument("--by", required=True, help="named owner; the only restart authority")
     restart_p.add_argument("--agent", default=None)
+    restart_p.add_argument("--reviewer", required=True, help="named reviewer, distinct from the owner")
+    restart_p.add_argument("--reviewer-token", default=None)
+    restart_p.add_argument("--owner-signature", default=None)
+    restart_p.add_argument("--reviewer-signature", default=None)
+
+    review_p = sub.add_parser("review-restart", help="reviewer records the configuration hash for restart")
+    _add_common(review_p)
+    _add_identity(review_p)
+    review_p.add_argument("--by", required=True)
+
+    sign_p = sub.add_parser("sign-restart", help="sign the reviewed restart payload with a separate HMAC key")
+    _add_common(sign_p)
+    sign_p.add_argument("--by", required=True)
+    sign_p.add_argument("--role", required=True, choices=("owner", "reviewer"))
+    sign_p.add_argument("--agent", default=None)
+
+    rollcall_p = sub.add_parser("rollcall", help="compare the fleet register with agents actually seen")
+    _add_common(rollcall_p)
+    rollcall_p.add_argument(
+        "--interval-minutes",
+        type=int,
+        default=None,
+        help="scheduled interval, 15 to 60 minutes",
+    )
+    rollcall_p.add_argument("--emergency", action="store_true", help="recount immediately after a stop or outage")
+
+    fleet_p = sub.add_parser("fleet-stop", help="stop every registered agent and collect confirmations")
+    _add_common(fleet_p)
+    _add_identity(fleet_p)
+    fleet_p.add_argument("--by", required=True)
+    fleet_p.add_argument("--timeout", type=int, default=None, help="seconds to wait for each agent confirmation")
+
+    confirm_p = sub.add_parser("confirm-stop", help="agent confirms that STOP took effect")
+    _add_common(confirm_p)
+    _add_identity(confirm_p)
+    confirm_p.add_argument("--agent", required=True)
 
     status_p = sub.add_parser("status", help="show caps, usage, queue, and STOP state")
     _add_common(status_p)
@@ -144,6 +181,7 @@ def _write_identity_tokens(config: dict[str, Any], state_dir: Path) -> dict[str,
     ids = set(config.get("owner_ids", []))
     ids.update(config.get("backup_stopper_ids", []))
     ids.update(config.get("approver_ids", []))
+    ids.update(config.get("reviewer_ids", []))
     ids.update((config.get("agents") or {}).keys())
     tokens = {claimed_id: new_token() for claimed_id in sorted(ids)}
     config["require_identity"] = True
@@ -223,10 +261,12 @@ def main(argv: list[str] | None = None) -> int:
             proxy.serve()
             return EXIT_GO
 
-        if args.command == "stop":
+        if args.command in {"stop", "fleet-stop"}:
             # Do not recreate a missing decision log before STOP. Stop never depends on the log.
             gate = SpendGate(args.config, args.state_dir)
             gate.state_dir.mkdir(parents=True, exist_ok=True)
+            if not (gate.state_dir / "state.json").exists():
+                gate.initialize()
         else:
             gate = _gate(args)
 
@@ -285,14 +325,68 @@ def main(argv: list[str] | None = None) -> int:
                 return EXIT_STOP_LOG_DAMAGED
             return EXIT_GO
 
+        if args.command == "fleet-stop":
+            result = gate.fleet_stop(
+                args.by,
+                identity_token=_token(args),
+                claimed_origin=args.claimed_origin,
+                timeout_seconds=args.timeout,
+            )
+            _print(result)
+            if result.get("warning"):
+                print(result["warning"], file=sys.stderr)
+            if result.get("unconfirmed"):
+                return EXIT_FLEET_UNCONFIRMED
+            if result.get("warning"):
+                return EXIT_STOP_LOG_DAMAGED
+            return EXIT_GO
+
         if args.command == "restart":
+            owner_signature = args.owner_signature
+            reviewer_signature = args.reviewer_signature
+            if not owner_signature or not reviewer_signature:
+                owner_signed = gate.sign_restart(args.by, "owner", agent_id=args.agent)
+                reviewer_signed = gate.sign_restart(args.reviewer, "reviewer", agent_id=args.agent)
+                owner_signature = owner_signature or owner_signed["signature"]
+                reviewer_signature = reviewer_signature or reviewer_signed["signature"]
             decision = gate.restart(
                 args.by,
                 agent_id=args.agent,
                 identity_token=_token(args),
                 claimed_origin=args.claimed_origin,
+                reviewer=args.reviewer,
+                reviewer_token=args.reviewer_token or os.environ.get("SPENDGATE_REVIEWER_TOKEN"),
+                owner_signature=owner_signature,
+                reviewer_signature=reviewer_signature,
             )
             _print(decision.to_dict())
+            return EXIT_GO
+
+        if args.command == "review-restart":
+            result = gate.review_restart(args.by, identity_token=_token(args))
+            _print(result)
+            return EXIT_GO
+
+        if args.command == "sign-restart":
+            result = gate.sign_restart(args.by, args.role, agent_id=args.agent)
+            _print(result)
+            return EXIT_GO
+
+        if args.command == "rollcall":
+            result = gate.rollcall(
+                interval_minutes=args.interval_minutes,
+                emergency=args.emergency,
+                trigger="emergency" if args.emergency else "scheduled",
+            )
+            _print(result)
+            if result.get("warning"):
+                print(result["warning"], file=sys.stderr)
+                return EXIT_STOP_LOG_DAMAGED
+            return EXIT_GO
+
+        if args.command == "confirm-stop":
+            result = gate.confirm_stop(args.agent, identity_token=_token(args))
+            _print(result)
             return EXIT_GO
 
         if args.command == "status":

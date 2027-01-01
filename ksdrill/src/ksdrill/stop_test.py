@@ -89,6 +89,7 @@ def run_stop_test(
     config["agents"]["ksdrill-urgent-lane"] = {"parent_id": None}
     config["urgent_lane_agent_ids"] = ["ksdrill-urgent-lane"]
     config["identity_hashes"]["ksdrill-urgent-lane"] = hash_token(urgent_token)
+    config["fleet_register"] = list(config["agents"])
 
     config_path = workspace_path / "spendgate.json"
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")

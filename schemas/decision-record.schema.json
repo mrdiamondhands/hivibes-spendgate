@@ -35,7 +35,12 @@
         "approved",
         "declined",
         "stopped",
-        "restarted"
+        "restarted",
+        "paused",
+        "rollcall",
+        "quarantined",
+        "confirmed",
+        "reviewed"
       ]
     },
     "reason_code": { "type": "string", "minLength": 1 },
@@ -54,6 +59,9 @@
     "client_id": { "type": ["string", "null"] },
     "session_id": { "type": ["string", "null"] },
     "urgent": { "type": ["boolean", "null"] },
+    "detail": { "type": ["object", "null"] },
+    "channel": { "type": ["string", "null"] },
+    "log_problems": { "type": ["array", "null"] },
 
     "prev_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "record_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
