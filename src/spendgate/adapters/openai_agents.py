@@ -47,7 +47,7 @@ class HarnessFunctionTool:
                 payee=payload.get("payee"),
                 location_id=payload.get("location_id"),
                 client_id=payload.get("client_id"),
-                urgent=bool(payload.get("urgent", False)),
+                urgent=False,  # caller urgency is ignored; operator policy grants the urgent lane
                 approval_id=payload.get("approval_id"),
             )
         )

@@ -79,7 +79,7 @@ class GateConfig:
     known_payees: tuple[str, ...]
     agents: dict[str, AgentRecord]
     path: Path
-    require_identity: bool = False
+    require_identity: bool = True
     identity_hashes: dict[str, str] | None = None
     deny_unknown_tools: bool = False
     tools: dict[str, ToolPolicy] | None = None
@@ -89,6 +89,21 @@ class GateConfig:
     client_caps: dict[str, ScopeCap] | None = None
     urgent_daily_cap_minor: int | None = None
     urgent_monthly_cap_minor: int | None = None
+    urgent_lane_agent_ids: tuple[str, ...] = ()
+    urgent_lane_tools: tuple[str, ...] = ()
+
+    def urgent_lane_granted(self, agent_id: Any, action: Any) -> bool:
+        """The urgent lane is granted only by operator config, never by the caller.
+
+        A call is in the urgent lane when its agent id is listed in
+        urgent_lane_agent_ids or its tool/action is listed in
+        urgent_lane_tools. Both lists are empty by default.
+        """
+        if isinstance(agent_id, str) and agent_id in self.urgent_lane_agent_ids:
+            return True
+        if isinstance(action, str) and action in self.urgent_lane_tools:
+            return True
+        return False
 
     def identity_map(self) -> dict[str, str]:
         return dict(self.identity_hashes or {})
@@ -247,7 +262,9 @@ def load_config(path: str | Path) -> GateConfig:
         if record.parent_id is not None and record.parent_id not in agents:
             raise ConfigError(f"agent {record.agent_id} parent {record.parent_id} is not listed")
 
-    require_identity = data.get("require_identity", False)
+    # Secure by default: identity checks are on unless the operator opts out
+    # explicitly with "require_identity": false (for local tests and demos).
+    require_identity = data.get("require_identity", True)
     if not isinstance(require_identity, bool):
         raise ConfigError("require_identity must be true or false")
     identity_hashes = _load_identity_hashes(data.get("identity_hashes", {}))
@@ -276,6 +293,21 @@ def load_config(path: str | Path) -> GateConfig:
     if urgent_monthly_cap_minor < urgent_daily_cap_minor:
         raise ConfigError("urgent_monthly_cap_minor must be at least urgent_daily_cap_minor")
 
+    urgent_lane_agent_ids = _require_id_list(
+        data.get("urgent_lane_agent_ids", []), "urgent_lane_agent_ids", allow_empty=True
+    )
+    for lane_agent in urgent_lane_agent_ids:
+        if lane_agent not in agents:
+            raise ConfigError(f"urgent_lane_agent_ids lists unknown agent {lane_agent}")
+    urgent_tools_raw = data.get("urgent_lane_tools", [])
+    if not isinstance(urgent_tools_raw, list) or not all(
+        isinstance(item, str) and item for item in urgent_tools_raw
+    ):
+        raise ConfigError("urgent_lane_tools must be a list of tool names")
+    if len(set(urgent_tools_raw)) != len(urgent_tools_raw):
+        raise ConfigError("urgent_lane_tools contains duplicates")
+    urgent_lane_tools = tuple(urgent_tools_raw)
+
     config = GateConfig(
         tenant_id=tenant_id,
         owner_ids=owner_ids,
@@ -301,6 +333,8 @@ def load_config(path: str | Path) -> GateConfig:
         client_caps=client_caps,
         urgent_daily_cap_minor=urgent_daily_cap_minor,
         urgent_monthly_cap_minor=urgent_monthly_cap_minor,
+        urgent_lane_agent_ids=urgent_lane_agent_ids,
+        urgent_lane_tools=urgent_lane_tools,
     )
     for agent_id in agents:
         config.billing_agent(agent_id)
@@ -342,6 +376,8 @@ def example_config() -> dict[str, Any]:
         "client_caps": {},
         "urgent_daily_cap_minor": 1000,
         "urgent_monthly_cap_minor": 3000,
+        "urgent_lane_agent_ids": [],
+        "urgent_lane_tools": [],
     }
 
 

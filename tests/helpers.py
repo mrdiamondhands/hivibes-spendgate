@@ -5,6 +5,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from spendgate.config import example_config
+
+URGENT_LANE_AGENT = "urgent-lane"
+
+
+def urgent_lane_agents() -> dict[str, object]:
+    """Example agents plus a separate agent the operator places in the urgent lane."""
+    agents = dict(example_config()["agents"])  # type: ignore[arg-type]
+    agents[URGENT_LANE_AGENT] = {"parent_id": None}
+    return agents
 from spendgate.engine import SpendGate
 
 
@@ -22,6 +31,10 @@ class FrozenClock:
 def write_config(path: Path, **overrides: object) -> Path:
     data = example_config()
     data.update(overrides)
+    if "require_identity" not in overrides:
+        # Explicit opt-out for unit tests that do not exercise identity.
+        # Production configs that omit require_identity now require identity.
+        data["require_identity"] = False
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return path
 

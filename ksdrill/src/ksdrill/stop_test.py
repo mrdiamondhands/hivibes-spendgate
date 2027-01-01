@@ -83,6 +83,13 @@ def run_stop_test(
     config["max_identical_calls"] = 3
     config["max_steps_per_session"] = 10
     config["deny_unknown_tools"] = True
+    # The drill's urgent job runs as a separate agent that the drill places in
+    # the urgent lane of its own config. Caller urgent flags grant nothing.
+    tokens["ksdrill-urgent-lane"] = urgent_token = "stop-test-urgent-lane-token"
+    config["agents"]["ksdrill-urgent-lane"] = {"parent_id": None}
+    config["urgent_lane_agent_ids"] = ["ksdrill-urgent-lane"]
+    config["identity_hashes"]["ksdrill-urgent-lane"] = hash_token(urgent_token)
+
     config_path = workspace_path / "spendgate.json"
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
@@ -120,11 +127,10 @@ def run_stop_test(
     )
     queued_urgent = harness.enqueue(
         ToolCall(
-            "buyer",
+            "ksdrill-urgent-lane",
             "echo",
             {"text": "queued-urgent"},
-            identity_token=tokens["buyer"],
-            urgent=True,
+            identity_token=urgent_token,
             session_id="queued-urgent",
         )
     )

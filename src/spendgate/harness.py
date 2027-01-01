@@ -10,6 +10,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from spendgate.config import ConfigError, load_config
 from spendgate.engine import Decision, GateError, SpendGate
 from spendgate.log import format_ts
 
@@ -66,6 +67,10 @@ class SafetyHarness:
         self.gate = gate
         self._tools: dict[str, ToolFn] = {}
         self.invocations: list[dict[str, Any]] = []
+        # Identity tokens for queued jobs stay in this process only. They are
+        # never written to state.json. After a restart, a queued job whose
+        # token is gone fails the identity check (fail closed).
+        self._queued_tokens: dict[str, str] = {}
 
     def register(self, name: str, fn: ToolFn) -> None:
         self._tools[name] = fn
@@ -147,7 +152,6 @@ class SafetyHarness:
             "agent_id": call.agent_id,
             "tool": call.tool,
             "arguments": dict(call.arguments),
-            "identity_token": call.identity_token,
             "claimed_origin": call.claimed_origin,
             "amount_minor": call.amount_minor,
             "currency": call.currency,
@@ -160,6 +164,8 @@ class SafetyHarness:
             "queued_at": format_ts(self.gate.clock()),
             "ran": False,
         }
+        if isinstance(call.identity_token, str) and call.identity_token:
+            self._queued_tokens[job_id] = call.identity_token
         self.gate.enqueue_job(job)
         return job_id
 
@@ -172,7 +178,7 @@ class SafetyHarness:
                 agent_id=job["agent_id"],
                 tool=job["tool"],
                 arguments=dict(job.get("arguments") or {}),
-                identity_token=job.get("identity_token"),
+                identity_token=self._queued_tokens.pop(job["job_id"], None),
                 claimed_origin=job.get("claimed_origin"),
                 amount_minor=job.get("amount_minor"),
                 currency=job.get("currency"),
@@ -186,7 +192,8 @@ class SafetyHarness:
             )
             result = self.invoke(call)
             status = "done" if result.ran else "blocked"
-            if result.decision.reason_code in {"global_stop", "agent_stop"} and not call.urgent:
+            lane_urgent = self._lane_granted(call.agent_id, call.tool)
+            if result.decision.reason_code in {"global_stop", "agent_stop"} and not lane_urgent:
                 status = "cancelled"
             self.gate.update_job(job["job_id"], status=status, ran=result.ran)
             results.append(result)
@@ -220,10 +227,18 @@ class SafetyHarness:
             claimed_origin=claimed_origin,
         )
 
+    def _lane_granted(self, agent_id: str, tool: str) -> bool:
+        """Urgent lane membership from operator config. Fails closed."""
+        try:
+            return load_config(self.gate.config_path).urgent_lane_granted(agent_id, tool)
+        except (ConfigError, OSError, ValueError):
+            return False
+
     def queue_snapshot(self) -> list[dict[str, Any]]:
         snapshot = []
         for job in self.gate.queued_jobs():
             item = dict(job)
+            # Older state files may still hold a token; never show it.
             item.pop("identity_token", None)
             snapshot.append(item)
         return snapshot

@@ -12,7 +12,22 @@ import subprocess
 import sys
 from typing import Any, TextIO
 
+from spendgate.config import load_config
 from spendgate.harness import SafetyHarness, ToolCall
+
+
+# Methods that only read protocol or catalog state. While the proxy's agent is
+# stopped, every other method is refused instead of being forwarded.
+_FORWARD_WHILE_STOPPED = frozenset(
+    {
+        "initialize",
+        "ping",
+        "tools/list",
+        "notifications/initialized",
+        "notifications/cancelled",
+        "notifications/progress",
+    }
+)
 
 
 class McpProxy:
@@ -38,6 +53,18 @@ class McpProxy:
         msg_id = message.get("id")
         if method == "tools/call":
             return self._handle_tool_call(message)
+        if self.backend is not None and method not in _FORWARD_WHILE_STOPPED:
+            if self._agent_stopped():
+                if msg_id is None:
+                    return None
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {
+                        "code": -32000,
+                        "message": f"STOP: {method} is not forwarded while this agent is stopped",
+                    },
+                }
         if self.backend is None:
             if method == "initialize":
                 return {
@@ -46,7 +73,7 @@ class McpProxy:
                     "result": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "hivibes-spendgate-mcp-proxy", "version": "0.2.0"},
+                        "serverInfo": {"name": "hivibes-spendgate-mcp-proxy", "version": "0.2.1"},
                     },
                 }
             if method == "tools/list":
@@ -83,6 +110,22 @@ class McpProxy:
                 outgoing.write(json.dumps(reply) + "\n")
                 outgoing.flush()
 
+    def _agent_stopped(self) -> bool:
+        """True when STOP covers this proxy's agent. Fails closed on errors."""
+        try:
+            status = self.harness.gate.status()
+            if status.get("global_stop") is not None:
+                return True
+            stops = status.get("agent_stops") or {}
+            if self.agent_id in stops:
+                return True
+            config = load_config(self.harness.gate.config_path)
+            if self.agent_id in config.agents:
+                return any(item in stops for item in config.ancestors_inclusive(self.agent_id))
+            return False
+        except Exception:
+            return True
+
     def _handle_tool_call(self, message: dict[str, Any]) -> dict[str, Any]:
         msg_id = message.get("id")
         params = message.get("params") or {}
@@ -106,7 +149,7 @@ class McpProxy:
             payee=arguments.get("payee") if isinstance(arguments.get("payee"), str) else None,
             location_id=arguments.get("location_id") if isinstance(arguments.get("location_id"), str) else None,
             client_id=arguments.get("client_id") if isinstance(arguments.get("client_id"), str) else None,
-            urgent=bool(arguments.get("urgent", False)),
+            urgent=False,  # caller urgency is ignored; operator policy grants the urgent lane
         )
         if self.backend is not None:
             decision = self.harness.authorize(call)

@@ -7,7 +7,7 @@ from pathlib import Path
 from spendgate.engine import GateError
 from spendgate.harness import SafetyHarness, ToolCall
 from spendgate.identity import hash_token
-from tests.helpers import make_gate
+from tests.helpers import URGENT_LANE_AGENT, make_gate, urgent_lane_agents
 from tests.test_identity import TOKENS, identity_overrides
 
 
@@ -28,12 +28,16 @@ class HarnessTests(unittest.TestCase):
         return harness
 
     def test_stop_halts_agent_and_queued_work(self) -> None:
-        harness = self._harness()
+        harness = self._harness(
+            agents=urgent_lane_agents(), urgent_lane_agent_ids=[URGENT_LANE_AGENT]
+        )
         queued = harness.enqueue(
             ToolCall("buyer", "echo", {"text": "queued-normal"}, session_id="q1")
         )
+        # The urgent job comes from an agent the operator placed in the urgent
+        # lane. A caller-set urgent flag grants nothing.
         urgent = harness.enqueue(
-            ToolCall("buyer", "echo", {"text": "queued-urgent"}, urgent=True, session_id="q2")
+            ToolCall(URGENT_LANE_AGENT, "echo", {"text": "queued-urgent"}, urgent=True, session_id="q2")
         )
         harness.stop("owner")
         snapshot = {job["job_id"]: job for job in harness.queue_snapshot()}
@@ -61,6 +65,8 @@ class HarnessTests(unittest.TestCase):
 
     def test_urgent_spend_uses_separate_cap_during_stop(self) -> None:
         harness = self._harness(
+            agents=urgent_lane_agents(),
+            urgent_lane_agent_ids=[URGENT_LANE_AGENT],
             daily_cap_minor=1000,
             monthly_cap_minor=5000,
             urgent_daily_cap_minor=200,
@@ -81,7 +87,7 @@ class HarnessTests(unittest.TestCase):
         self.assertFalse(blocked.ran)
         allowed = harness.invoke(
             ToolCall(
-                "buyer",
+                URGENT_LANE_AGENT,
                 "pay",
                 {},
                 amount_minor=50,
@@ -93,7 +99,7 @@ class HarnessTests(unittest.TestCase):
         self.assertTrue(allowed.ran)
         over = harness.invoke(
             ToolCall(
-                "buyer",
+                URGENT_LANE_AGENT,
                 "pay",
                 {},
                 amount_minor=200,

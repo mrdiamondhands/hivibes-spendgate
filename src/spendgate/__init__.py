@@ -4,7 +4,7 @@ from spendgate.adapter import GateAdapter, SpendAdapter, SpendNotAllowed, SpendR
 from spendgate.engine import Decision, GateError, SpendGate
 from spendgate.harness import SafetyHarness, ToolCall, ToolNotAllowed, ToolResult
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 __all__ = [
     "Decision",
     "GateAdapter",

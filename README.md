@@ -26,7 +26,7 @@ The distributable package name is `hivibes-spendgate`. The import name remains `
 2. **Least privilege by default.** Unknown tools are denied. Only tools listed in config can run.
 3. **Identity, not sender labels.** An approval or spend request is judged from a verified token. A claim that the sender is inside the team, outside the team, or named `owner` never grants trust by itself.
 4. **Human approval before money moves.** A new payee, or an amount above the threshold, is held. An approval code works once and then expires.
-5. **Two-way STOP that fails closed.** STOP halts the agent and cancels queued work. Only a named owner can restart. Jobs explicitly marked urgent can keep running under the urgent cap. Loop caps stop runaway identical calls and excess steps.
+5. **Two-way STOP that fails closed.** STOP halts the agent and cancels queued work. Only a named owner can restart. Jobs in the urgent lane can keep running under the urgent cap. The operator grants that lane in config (`urgent_lane_agent_ids` or `urgent_lane_tools`); a caller's own urgent flag grants nothing. Loop caps stop runaway identical calls and excess steps.
 6. **Receipts.** Every decision is appended to a SHA-256 hash chain. `spendgate verify` checks the chain.
 
 Helper agents inherit the parent's caps, approval rules, and STOP.
@@ -179,3 +179,10 @@ Exit codes for `check`: `0` GO, `10` ASK_HUMAN, `20` STOP.
 MIT License. Copyright (c) 2026-2027 Hi Vibes LLC. See `LICENSE`.
 
 [Hi Vibes LLC](https://hivibesllc.com) · [Source on GitHub](https://github.com/mrdiamondhands/hivibes-spendgate)
+
+## Urgent lane and identity defaults (0.2.1)
+
+- The urgent lane is granted only by operator config: `urgent_lane_agent_ids` (agent ids) or `urgent_lane_tools` (tool or action names). Both default to empty, so no call is urgent unless the operator lists it. An `urgent` value in tool arguments, `ToolCall(urgent=True)`, or the CLI `--urgent` switch is ignored.
+- Identity checks are on by default. A config that omits `require_identity` now requires a verified identity token, and needs `identity_hashes`. Set `"require_identity": false` explicitly to opt out, for local tests and demos only. `spendgate init` already writes `require_identity: true` with hashes.
+- Queued jobs no longer save identity tokens in `state.json`. Tokens are held in memory by the harness that queued the job. After a restart, a queued job that needs identity fails closed.
+- The MCP proxy refuses methods other than `tools/call` and a short list of read-only protocol methods while its agent is stopped.

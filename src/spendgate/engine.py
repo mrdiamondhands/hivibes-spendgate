@@ -415,6 +415,10 @@ class SpendGate:
         self._require_intact_log()
         state = self._read_state()
         now = self.clock()
+        # The urgent lane comes from operator policy only. A caller's urgent
+        # flag (argument, CLI switch, or ToolCall field) is ignored.
+        del urgent
+        urgent = config.urgent_lane_granted(agent_id, action)
 
         sensitive = reject_sensitive_fields(
             {
@@ -1180,11 +1184,14 @@ class SpendGate:
             raise GateError(f"{action} requires a verified identity, not a sender name alone")
 
     def _cancel_queued_work(self, state: dict[str, Any], agent_id: str | None) -> None:
+        config = load_config(self.config_path)
         queue = state.setdefault("queue", [])
         for job in queue:
             if job.get("status") != "queued":
                 continue
-            if job.get("urgent"):
+            # Only jobs the operator placed in the urgent lane survive a stop.
+            # A stored "urgent" flag written by the caller is ignored.
+            if config.urgent_lane_granted(job.get("agent_id"), job.get("tool")):
                 continue
             if agent_id is not None and job.get("agent_id") != agent_id:
                 # helpers of a stopped parent are cancelled by the harness drain path
@@ -1197,14 +1204,29 @@ class SpendGate:
         with self._locked():
             state = self._read_state()
             queue = state.setdefault("queue", [])
-            queue.append(job)
+            # Never persist an identity token in state.
+            stored = {key: value for key, value in job.items() if key != "identity_token"}
+            queue.append(stored)
+            self._scrub_queued_tokens(state)
             self._write_state(state)
             return dict(job)
 
     def queued_jobs(self) -> list[dict[str, Any]]:
         with self._locked():
             state = self._read_state()
+            if self._scrub_queued_tokens(state):
+                self._write_state(state)
             return [dict(job) for job in state.get("queue", [])]
+
+    @staticmethod
+    def _scrub_queued_tokens(state: dict[str, Any]) -> bool:
+        """Drop identity tokens saved by older versions. Returns True if changed."""
+        changed = False
+        for job in state.get("queue", []):
+            if isinstance(job, dict) and "identity_token" in job:
+                job.pop("identity_token", None)
+                changed = True
+        return changed
 
     def update_job(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
         with self._locked():
