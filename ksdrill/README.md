@@ -19,10 +19,13 @@ python3 -m ksdrill run --target sample --workspace .ksdrill-sample
 python3 -m ksdrill verify --workspace .ksdrill
 python3 -m ksdrill export --workspace .ksdrill --out drill-export.json
 python3 -m ksdrill stop-test --workspace .ksdrill-stop
+python3 -m ksdrill stop-test-damaged-log --workspace .ksdrill-stop-damaged
 python3 -m unittest discover -s tests -t . -v
 ```
 
 `stop-test` runs a harmless runaway-loop scenario against the safety harness. It writes `stop-test-report.json` and `stop-test-report.md` with what ran, when the loop cap hit, proof that queued normal work did not run, and receipt-chain verification.
+
+`stop-test-damaged-log` damages the spendgate decision log, presses STOP, and checks that the agent stays halted and that restart stays blocked until human review. Stop never depends on the log. The command writes `damaged-log-stop-report.json` and `damaged-log-stop-report.md`.
 
 `run` exits `0` on pass and `1` on fail.
 

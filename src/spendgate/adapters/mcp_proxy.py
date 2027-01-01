@@ -73,7 +73,7 @@ class McpProxy:
                     "result": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "hivibes-spendgate-mcp-proxy", "version": "0.2.1"},
+                        "serverInfo": {"name": "hivibes-spendgate-mcp-proxy", "version": "0.2.2"},
                     },
                 }
             if method == "tools/list":
