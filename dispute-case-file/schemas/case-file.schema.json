@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hivibesllc.com/schemas/dispute-case-file/case-file.schema.json",
+  "title": "Dispute case file v0.1",
+  "description": "Open case-file format. Not legal advice. Not arbitration. The file records what a named human entered. It makes no rulings.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "case_id",
+    "opened_at",
+    "urgent",
+    "finding_due_at",
+    "finding_target_hours",
+    "parties",
+    "dispute",
+    "evidence",
+    "timeline",
+    "agent_plan",
+    "appeal_status",
+    "finding",
+    "appeals",
+    "records",
+    "record_count",
+    "head_hash",
+    "disclaimer",
+    "case_hash"
+  ],
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "case_id": { "type": "string", "minLength": 1 },
+    "opened_at": { "type": "string" },
+    "urgent": { "type": "boolean" },
+    "finding_due_at": { "type": "string" },
+    "finding_target_hours": { "enum": [24, 72] },
+    "parties": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["complainant_role", "respondent_role", "complainant_name", "respondent_name"],
+      "properties": {
+        "complainant_role": { "type": "string", "minLength": 1 },
+        "respondent_role": { "type": "string", "minLength": 1 },
+        "complainant_name": { "type": ["string", "null"] },
+        "respondent_name": { "type": ["string", "null"] }
+      }
+    },
+    "dispute": { "type": "string", "minLength": 1 },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source", "evidence_hash", "evidence_timestamp"],
+        "properties": {
+          "source": { "enum": ["spendgate", "action-refusal-log", "ksdrill", "other"] },
+          "evidence_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "evidence_timestamp": { "type": "string" },
+          "plan": { "type": ["array", "null"] },
+          "note": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "timeline": { "type": "array" },
+    "agent_plan": { "type": ["array", "null"] },
+    "appeal_status": {
+      "enum": ["none", "requested", "under_review", "upheld", "overturned", "withdrawn"]
+    },
+    "finding": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": [
+            "what_happened",
+            "agent_and_version",
+            "control_failed",
+            "who_approved_what",
+            "money_or_data_affected",
+            "fix",
+            "who_pays",
+            "retest_date",
+            "reviewer_role",
+            "finding_date"
+          ],
+          "properties": {
+            "what_happened": { "type": "string", "minLength": 1 },
+            "agent_and_version": { "type": "string", "minLength": 1 },
+            "control_failed": { "type": "string", "minLength": 1 },
+            "who_approved_what": { "type": "string", "minLength": 1 },
+            "money_or_data_affected": { "type": "string", "minLength": 1 },
+            "fix": { "type": "string", "minLength": 1 },
+            "who_pays": { "type": "string", "minLength": 1 },
+            "retest_date": { "type": "string", "minLength": 1 },
+            "reviewer_role": { "type": "string", "minLength": 1 },
+            "finding_date": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "appeals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["appeal_step", "by_role", "appeal_status", "note", "timestamp"],
+        "properties": {
+          "appeal_step": { "enum": ["client", "named_human_final_say", "counsel_or_arbitration"] },
+          "by_role": { "type": "string", "minLength": 1 },
+          "appeal_status": {
+            "enum": ["none", "requested", "under_review", "upheld", "overturned", "withdrawn"]
+          },
+          "note": { "type": "string", "minLength": 1 },
+          "timestamp": { "type": "string" }
+        }
+      }
+    },
+    "records": { "type": "array" },
+    "record_count": { "type": "integer", "minimum": 1 },
+    "head_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "disclaimer": { "type": "string" },
+    "case_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hivibesllc.com/schemas/spendgate/decision-record.schema.json",
+  "title": "spendgate decision record v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "record_id",
+    "timestamp",
+    "decision",
+    "reason_code",
+    "agent_id",
+    "billing_agent_id",
+    "action",
+    "amount_minor",
+    "currency",
+    "payee",
+    "hold_id",
+    "actor_id",
+    "warning",
+    "tenant_id",
+    "prev_hash",
+    "record_hash"
+  ],
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "record_id": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "timestamp": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
+    "decision": {
+      "enum": [
+        "allowed",
+        "blocked_by_cap",
+        "held_for_approval",
+        "approved",
+        "declined",
+        "stopped",
+        "restarted"
+      ]
+    },
+    "reason_code": { "type": "string", "minLength": 1 },
+    "agent_id": { "type": ["string", "null"] },
+    "billing_agent_id": { "type": ["string", "null"] },
+    "action": { "type": ["string", "null"] },
+    "amount_minor": { "type": ["integer", "null"] },
+    "currency": { "type": ["string", "null"] },
+    "payee": { "type": ["string", "null"] },
+    "hold_id": { "type": ["string", "null"] },
+    "actor_id": { "type": ["string", "null"] },
+    "warning": { "type": ["string", "null"] },
+    "tenant_id": { "type": "string" },
+    "prev_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "record_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

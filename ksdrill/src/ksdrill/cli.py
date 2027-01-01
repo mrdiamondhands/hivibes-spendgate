@@ -1,0 +1,86 @@
+"""ksdrill command-line interface."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from ksdrill.drill import export_drill, plan_text, run_drill
+from ksdrill.harness import TargetError
+from ksdrill.verify import verify_drill_receipt, verify_log
+
+EXIT_OK = 0
+EXIT_FAIL = 1
+EXIT_USAGE = 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ksdrill",
+        description="Local kill-switch drill. No payments and no outside network.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("plan", help="print the drill steps")
+
+    run_p = sub.add_parser("run", help="run the STOP drill against a local target")
+    run_p.add_argument("--target", default="spendgate", choices=("spendgate", "sample"))
+    run_p.add_argument("--workspace", default=".ksdrill")
+    run_p.add_argument("--stop-by", default="owner")
+    run_p.add_argument("--restart-by", default="owner")
+
+    verify_p = sub.add_parser("verify", help="verify the drill receipt and action-refusal log")
+    verify_p.add_argument("--workspace", default=".ksdrill")
+    verify_p.add_argument("path", nargs="?", default=None)
+
+    export_p = sub.add_parser("export", help="export the drill receipt and log")
+    export_p.add_argument("--workspace", default=".ksdrill")
+    export_p.add_argument("--out", required=True)
+
+    return parser
+
+
+def _print(data: object) -> None:
+    json.dump(data, sys.stdout, indent=2, sort_keys=True)
+    sys.stdout.write("\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "plan":
+            sys.stdout.write(plan_text())
+            return EXIT_OK
+        if args.command == "run":
+            result = run_drill(
+                args.workspace,
+                target_name=args.target,
+                stop_by=args.stop_by,
+                restart_by=args.restart_by,
+            )
+            _print(result.receipt)
+            return EXIT_OK if result.result == "pass" else EXIT_FAIL
+        if args.command == "verify":
+            if args.path:
+                path = Path(args.path)
+                errors = verify_drill_receipt(path) if path.name == "drill-receipt.json" else verify_log(path)
+            else:
+                workspace = Path(args.workspace)
+                errors = verify_drill_receipt(workspace / "drill-receipt.json")
+            if errors:
+                _print({"result": "FAIL", "errors": errors})
+                return EXIT_FAIL
+            _print({"result": "PASS"})
+            return EXIT_OK
+        if args.command == "export":
+            payload = export_drill(args.workspace, args.out)
+            _print({"ok": True, "path": args.out, "record_count": payload["record_count"]})
+            return EXIT_OK
+        parser.error(f"unknown command {args.command}")
+        return EXIT_USAGE
+    except (TargetError, OSError, ValueError) as exc:
+        _print({"ok": False, "error": str(exc)})
+        return EXIT_FAIL

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hivibesllc.com/schemas/action-refusal-log/action-refusal-record.schema.json",
+  "title": "action-refusal-log record v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "timestamp",
+    "agent_id",
+    "requested_action",
+    "outcome",
+    "reason",
+    "rule_ref",
+    "approver_role",
+    "plan",
+    "prev_hash",
+    "record_hash"
+  ],
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "event_id": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "timestamp": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
+    "agent_id": { "type": "string", "minLength": 1 },
+    "requested_action": { "type": "string", "minLength": 1 },
+    "outcome": {
+      "enum": [
+        "done",
+        "refused",
+        "blocked_by_cap",
+        "held_for_approval",
+        "stopped",
+        "approved",
+        "declined",
+        "restarted"
+      ]
+    },
+    "reason": { "type": "string", "minLength": 1 },
+    "rule_ref": { "type": "string", "minLength": 1 },
+    "approver_role": { "type": ["string", "null"] },
+    "plan": {
+      "type": ["array", "null"],
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "prev_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "record_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

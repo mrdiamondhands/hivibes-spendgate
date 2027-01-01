@@ -1,0 +1,19 @@
+{
+  "schema_version": "0.1",
+  "tenant_id": "local",
+  "owner_ids": ["owner"],
+  "backup_stopper_ids": ["backup"],
+  "approver_ids": ["owner"],
+  "currency": "USD",
+  "daily_cap_minor": 10000,
+  "monthly_cap_minor": 50000,
+  "approval_threshold_minor": 2500,
+  "approval_ttl_seconds": 900,
+  "warn_at_percent": 80,
+  "auto_top_up": false,
+  "known_payees": ["office-supplies"],
+  "agents": {
+    "buyer": {"parent_id": null},
+    "buyer-helper": {"parent_id": "buyer"}
+  }
+}

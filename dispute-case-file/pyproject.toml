@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dispute-case-file"
+version = "0.1.0"
+description = "Human-recorded dispute case file. Not legal advice. Not arbitration. Makes no rulings."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Hi Vibes LLC" }]
+dependencies = []
+
+[project.scripts]
+dcf = "dispute_case_file.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

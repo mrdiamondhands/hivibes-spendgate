@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spendgate"
+version = "0.1.0"
+description = "Local decision gate for AI agent spending: caps, human approval, and STOP."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Hi Vibes LLC" }]
+dependencies = []
+
+[project.scripts]
+spendgate = "spendgate.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
