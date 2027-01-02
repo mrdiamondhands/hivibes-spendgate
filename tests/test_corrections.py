@@ -1,4 +1,4 @@
-"""Corrections-grade fleet controls: roll call, fleet stop, two-person restart."""
+"""Fleet controls: roll call, fleet stop, two-person restart."""
 
 from __future__ import annotations
 

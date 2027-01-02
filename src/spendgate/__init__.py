@@ -5,7 +5,7 @@ from spendgate.engine import Decision, GateError, SpendGate
 from spendgate.harness import SafetyHarness, ToolCall, ToolNotAllowed, ToolResult
 from spendgate.restart_auth import config_digest, sign_restart
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"
 __all__ = [
     "Decision",
     "GateAdapter",
