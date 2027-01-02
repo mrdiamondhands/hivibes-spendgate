@@ -227,9 +227,10 @@ MIT License. Copyright (c) 2026-2027 Hi Vibes LLC. See `LICENSE`.
 - If the main log cannot take the stop event, spendgate appends a hash-chained record to `.spendgate/stop-fallback.jsonl` (or the configured state directory), returns a warning, and the CLI exits `21`.
 - Restart and later spend checks stay fail-closed. A missing or damaged log blocks restart until human review. A fallback stop record also blocks restart until human review.
 
-## Corrections-grade fleet controls (Unreleased)
+## Fleet controls (0.3.0)
 
 - `rollcall` compares the fleet register with agents actually seen, on a 15 to 60 minute interval, and runs an emergency recount after stop or outage.
 - `fleet-stop` stops every registered agent, collects confirmations, and quarantines agents that do not confirm.
 - Restart requires two distinct HMAC signatures, from a reviewer and the owner, bound to the reviewed configuration hash.
-- `ksdrill lockdown` times a fleet-wide stop drill and seals the record.
+- `ksdrill lockdown` is a monthly timed fleet-wide stop drill that seals the record.
+- If you are upgrading from a release before 0.2.1, install 0.2.1 or later first. Version 0.2.1 requires identity by default and grants the urgent lane only from operator config.
