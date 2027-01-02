@@ -91,6 +91,15 @@ class GateConfig:
     urgent_monthly_cap_minor: int | None = None
     urgent_lane_agent_ids: tuple[str, ...] = ()
     urgent_lane_tools: tuple[str, ...] = ()
+    reviewer_ids: tuple[str, ...] = ()
+    fleet_register: tuple[str, ...] = ()
+    rollcall_interval_minutes: int = 15
+    fleet_stop_timeout_seconds: int = 5
+
+    def expected_fleet(self) -> tuple[str, ...]:
+        if self.fleet_register:
+            return self.fleet_register
+        return tuple(self.agents)
 
     def urgent_lane_granted(self, agent_id: Any, action: Any) -> bool:
         """The urgent lane is granted only by operator config, never by the caller.
@@ -308,6 +317,32 @@ def load_config(path: str | Path) -> GateConfig:
         raise ConfigError("urgent_lane_tools contains duplicates")
     urgent_lane_tools = tuple(urgent_tools_raw)
 
+    reviewer_ids = _require_id_list(
+        data.get("reviewer_ids", []), "reviewer_ids", allow_empty=True
+    )
+    overlap = set(reviewer_ids) & set(owner_ids)
+    if overlap:
+        raise ConfigError("reviewer_ids must be distinct from owner_ids")
+
+    fleet_raw = data.get("fleet_register")
+    if fleet_raw is None:
+        fleet_register = tuple(agents)
+    else:
+        fleet_register = _require_id_list(fleet_raw, "fleet_register", allow_empty=True)
+        for registered in fleet_register:
+            if registered not in agents:
+                raise ConfigError(f"fleet_register lists unknown agent {registered}")
+
+    rollcall_interval = data.get("rollcall_interval_minutes", 15)
+    if isinstance(rollcall_interval, bool) or not isinstance(rollcall_interval, int):
+        raise ConfigError("rollcall_interval_minutes must be an integer")
+    if rollcall_interval < 15 or rollcall_interval > 60:
+        raise ConfigError("rollcall_interval_minutes must be between 15 and 60")
+
+    fleet_timeout = data.get("fleet_stop_timeout_seconds", 5)
+    if isinstance(fleet_timeout, bool) or not isinstance(fleet_timeout, int) or fleet_timeout < 0:
+        raise ConfigError("fleet_stop_timeout_seconds must be a non-negative integer")
+
     config = GateConfig(
         tenant_id=tenant_id,
         owner_ids=owner_ids,
@@ -335,6 +370,10 @@ def load_config(path: str | Path) -> GateConfig:
         urgent_monthly_cap_minor=urgent_monthly_cap_minor,
         urgent_lane_agent_ids=urgent_lane_agent_ids,
         urgent_lane_tools=urgent_lane_tools,
+        reviewer_ids=reviewer_ids,
+        fleet_register=fleet_register,
+        rollcall_interval_minutes=rollcall_interval,
+        fleet_stop_timeout_seconds=fleet_timeout,
     )
     for agent_id in agents:
         config.billing_agent(agent_id)
@@ -353,6 +392,7 @@ def example_config() -> dict[str, Any]:
         "owner_ids": ["owner"],
         "backup_stopper_ids": ["backup"],
         "approver_ids": ["owner"],
+        "reviewer_ids": ["reviewer"],
         "currency": "USD",
         "daily_cap_minor": 10000,
         "monthly_cap_minor": 50000,
@@ -376,6 +416,7 @@ def example_config() -> dict[str, Any]:
             "backup": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
             "buyer": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
             "buyer-helper": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
+            "reviewer": "REPLACE_WITH_SHA256_HEX_OF_TOKEN",
         },
         "deny_unknown_tools": True,
         "tools": {
@@ -393,6 +434,9 @@ def example_config() -> dict[str, Any]:
         "urgent_monthly_cap_minor": 3000,
         "urgent_lane_agent_ids": [],
         "urgent_lane_tools": [],
+        "fleet_register": ["buyer", "buyer-helper"],
+        "rollcall_interval_minutes": 15,
+        "fleet_stop_timeout_seconds": 5,
     }
 
 

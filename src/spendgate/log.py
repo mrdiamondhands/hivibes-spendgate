@@ -29,6 +29,11 @@ DECISIONS = (
     "declined",
     "stopped",
     "restarted",
+    "paused",
+    "rollcall",
+    "quarantined",
+    "confirmed",
+    "reviewed",
 )
 
 

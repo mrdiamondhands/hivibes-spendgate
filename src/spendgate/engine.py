@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -24,6 +25,16 @@ from spendgate.log import (
     utc_now,
     write_receipt_chain,
 )
+from spendgate.restart_auth import (
+    RestartAuthError,
+    config_digest,
+    ensure_restart_keys,
+    load_restart_keys,
+    restart_payload,
+    sign_restart,
+    signatures_match,
+)
+from spendgate.rollcall import RollcallError, compare_fleet, validate_interval_minutes
 from spendgate.verify import verify_log
 from spendgate.secrets import reject_sensitive_fields
 
@@ -72,6 +83,17 @@ def _empty_state() -> dict[str, Any]:
         "approved_payees": [],
         "queue": [],
         "sessions": {},
+        "agent_pauses": {},
+        "agent_holds": {},
+        "seen_agents": {},
+        "quarantine": {},
+        "incident": None,
+        "stop_confirmations": {},
+        "fleet_stop": None,
+        "last_rollcall": None,
+        "last_successful_calls": {},
+        "restart_review": None,
+        "outage_pending": False,
     }
 
 
@@ -96,6 +118,13 @@ class SpendGate:
         log_file = log_path(self.state_dir)
         if not log_file.exists():
             log_file.write_text("", encoding="utf-8")
+        try:
+            config = load_config(self.config_path)
+            signers = list(config.owner_ids) + list(config.reviewer_ids)
+        except (ConfigError, OSError, json.JSONDecodeError, ValueError):
+            signers = []
+        if signers:
+            ensure_restart_keys(self.state_dir, signers)
 
     def check(
         self,
@@ -136,6 +165,7 @@ class SpendGate:
                     spend=True,
                 )
         except (ConfigError, LogError, OSError, json.JSONDecodeError, ValueError) as exc:
+            self._note_activity_best_effort(agent_id, action)
             return self._fail_closed(agent_id, action, amount_minor, currency, payee, str(exc))
 
     def authorize_tool(
@@ -196,6 +226,7 @@ class SpendGate:
                     spend=False,
                 )
         except (ConfigError, LogError, OSError, json.JSONDecodeError, ValueError) as exc:
+            self._note_activity_best_effort(agent_id, tool)
             return self._fail_closed(agent_id, tool, amount_minor, currency, payee, str(exc))
 
     def approve(self, hold_id: str, by: str, identity_token: str | None = None, claimed_origin: str | None = None) -> Decision:
@@ -218,6 +249,7 @@ class SpendGate:
             hold["status"] = "approved"
             hold["approved_by"] = by
             hold["approved_at"] = format_ts(now)
+            self._clear_held_if_idle(state, hold["agent_id"])
             record = self._log(
                 config,
                 decision="approved",
@@ -249,6 +281,7 @@ class SpendGate:
             hold["status"] = "declined"
             hold["declined_by"] = by
             hold["declined_at"] = format_ts(self.clock())
+            self._clear_held_if_idle(state, hold["agent_id"])
             record = self._log(
                 config,
                 decision="declined",
@@ -296,13 +329,25 @@ class SpendGate:
                 state["agent_stops"][agent_id] = entry
                 scope_agent = agent_id
             self._cancel_queued_work(state, agent_id)
+            # Record who collected the incident evidence. Restart later
+            # refuses a reviewer who is this same identity.
+            state["incident"] = {
+                "collector_id": by,
+                "collected_at": now,
+                "reason": reason,
+                "scope_agent": scope_agent,
+            }
+            state["restart_review"] = None
+            state["stop_confirmations"] = {}
             # Halt first. The decision log is written only after STOP is in effect.
             self._write_state(state)
-            return self._record_stop(
+            decision = self._record_stop(
                 config,
                 by=by,
                 scope_agent=scope_agent,
             )
+            self._emergency_rollcall_locked(config, trigger="stop")
+            return decision
 
     def restart(
         self,
@@ -310,6 +355,11 @@ class SpendGate:
         agent_id: str | None = None,
         identity_token: str | None = None,
         claimed_origin: str | None = None,
+        *,
+        reviewer: str | None = None,
+        reviewer_token: str | None = None,
+        owner_signature: str | None = None,
+        reviewer_signature: str | None = None,
     ) -> Decision:
         del claimed_origin
         with self._locked():
@@ -323,18 +373,35 @@ class SpendGate:
             if by in config.backup_stopper_ids and by not in config.owner_ids:
                 raise GateError("backup stopper can press STOP and cannot restart")
             self._require_named_human(by, config.owner_ids, "restart")
+            self._require_two_person_restart(
+                config,
+                state,
+                owner=by,
+                reviewer=reviewer,
+                reviewer_token=reviewer_token,
+                owner_signature=owner_signature,
+                reviewer_signature=reviewer_signature,
+                agent_id=agent_id,
+            )
             if agent_id is None:
-                if state.get("global_stop") is None:
+                if state.get("global_stop") is None and not state.get("agent_stops"):
                     raise GateError("gate is not stopped")
                 state["global_stop"] = None
+                state["agent_stops"] = {}
             else:
+                if state.get("global_stop") is not None:
+                    raise GateError("fleet-wide STOP requires a fleet-wide restart")
                 if agent_id not in state.get("agent_stops", {}):
                     raise GateError(f"agent {agent_id} is not stopped")
                 del state["agent_stops"][agent_id]
+            state["incident"] = None
+            state["restart_review"] = None
+            state["agent_pauses"] = {}
+            state["quarantine"] = {}
             record = self._log(
                 config,
                 decision="restarted",
-                reason_code="owner_restart",
+                reason_code="two_person_restart",
                 agent_id=agent_id,
                 billing_agent_id=None,
                 action="restart",
@@ -344,6 +411,7 @@ class SpendGate:
                 hold_id=None,
                 actor_id=by,
                 warning=None,
+                detail={"reviewer": reviewer, "owner": by},
             )
             self._write_state(state)
             write_receipt_chain(self.state_dir, config.tenant_id)
@@ -410,6 +478,7 @@ class SpendGate:
         self._require_intact_log()
         state = self._read_state()
         now = self.clock()
+        self._note_activity(state, agent_id, action, now)
         # The urgent lane comes from operator policy only. A caller's urgent
         # flag (argument, CLI switch, or ToolCall field) is ignored.
         del urgent
@@ -476,6 +545,14 @@ class SpendGate:
                 config, state, agent_id, action, amount_minor, currency, payee, reason
             )
 
+        if isinstance(agent_id, str) and (
+            agent_id in state.get("agent_pauses", {}) or agent_id in state.get("quarantine", {})
+        ):
+            reason = "agent_quarantined" if agent_id in state.get("quarantine", {}) else "agent_paused"
+            return self._emit_stopped(
+                config, state, agent_id, action, amount_minor, currency, payee, reason
+            )
+
         if not agent_id or agent_id not in config.agents:
             return self._emit(
                 config,
@@ -537,6 +614,7 @@ class SpendGate:
 
         if not spend:
             self._record_loop(config, state, session_id, action, arguments)
+            state.setdefault("last_successful_calls", {})[agent_id] = format_ts(now)
             return self._emit(
                 config,
                 state,
@@ -587,6 +665,8 @@ class SpendGate:
                 actor_id=None,
                 warning=None,
             )
+            self._mark_held(state, agent_id, now)
+            self._write_state(state)
 
         assert isinstance(amount_minor, int)
         assert isinstance(action, str)
@@ -891,6 +971,7 @@ class SpendGate:
             )
         hold["status"] = "consumed"
         hold["consumed_at"] = format_ts(now)
+        self._clear_held_if_idle(state, agent_id)
         return self._allow(
             config,
             state,
@@ -930,6 +1011,7 @@ class SpendGate:
     ) -> Decision:
         warning = self._warning(config, state, billing_agent_id, amount_minor, now)
         self._record_loop(config, state, session_id, action, arguments)
+        state.setdefault("last_successful_calls", {})[agent_id] = format_ts(now)
         state["spends"].append(
             {
                 "spend_id": "spd_" + uuid.uuid4().hex[:16],
@@ -1112,6 +1194,7 @@ class SpendGate:
             "declined_by": None,
         }
         state["holds"][hold_id] = hold
+        self._mark_held(state, agent_id, now)
         return hold
 
     def _hold(self, state: dict[str, Any], hold_id: str) -> dict[str, Any]:
@@ -1424,6 +1507,7 @@ class SpendGate:
         hold_id: str | None,
         actor_id: str | None,
         warning: str | None,
+        detail: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         record_id = "dec_" + uuid.uuid4().hex[:16]
         fields = {
@@ -1442,6 +1526,8 @@ class SpendGate:
             "warning": warning,
             "tenant_id": config.tenant_id,
         }
+        if detail is not None:
+            fields["detail"] = detail
         return append_record(log_path(self.state_dir), fields)
 
     def _decision_from_record(self, record: dict[str, Any], verdict: str) -> Decision:
@@ -1555,7 +1641,9 @@ class SpendGate:
         try:
             return self._read_state()
         except (LogError, OSError, json.JSONDecodeError, ValueError):
-            return _empty_state()
+            recovered = _empty_state()
+            recovered["outage_pending"] = True
+            return recovered
 
     def _decision_log_problems(self) -> list[str]:
         path = log_path(self.state_dir)
@@ -1671,6 +1759,656 @@ class SpendGate:
             "log_problems": list(log_problems),
         }
         return append_record(stop_fallback_path(self.state_dir), fields)
+
+    def rollcall(
+        self,
+        *,
+        interval_minutes: int | None = None,
+        emergency: bool = False,
+        trigger: str = "scheduled",
+        actor_id: str | None = None,
+    ) -> dict[str, Any]:
+        with self._locked():
+            config = load_config(self.config_path)
+            interval = (
+                config.rollcall_interval_minutes
+                if interval_minutes is None
+                else interval_minutes
+            )
+            try:
+                interval = validate_interval_minutes(interval)
+            except RollcallError as exc:
+                raise GateError(str(exc)) from exc
+            state = self._read_state_for_ops()
+            if not emergency:
+                last = state.get("last_rollcall") or {}
+                last_at = last.get("at")
+                if last_at:
+                    elapsed = self.clock() - parse_ts(last_at)
+                    if elapsed < timedelta(minutes=interval):
+                        raise GateError(
+                            "rollcall interval has not elapsed; wait or run an emergency recount"
+                        )
+            return self._rollcall_locked(
+                config,
+                state,
+                interval_minutes=interval,
+                emergency=emergency,
+                trigger=trigger,
+                actor_id=actor_id,
+            )
+
+    def fleet_stop(
+        self,
+        by: str,
+        *,
+        identity_token: str | None = None,
+        claimed_origin: str | None = None,
+        timeout_seconds: int | None = None,
+        reason: str = "fleet_stop",
+    ) -> dict[str, Any]:
+        del claimed_origin
+        with self._locked():
+            config = load_config(self.config_path)
+            if config.require_identity and not verify_identity(
+                by, identity_token, config.identity_map(), required=True
+            ):
+                raise GateError("STOP requires a verified identity, not a sender name alone")
+            role = self._stop_role(by, config)
+            state = self._read_state_for_stop()
+            now = format_ts(self.clock())
+            entry = {"by": by, "role": role, "at": now, "reason": reason}
+            expected = list(config.expected_fleet())
+            state["global_stop"] = entry
+            for agent_id in expected:
+                state.setdefault("agent_stops", {})[agent_id] = dict(entry)
+            self._cancel_queued_work(state, None)
+            state["incident"] = {
+                "collector_id": by,
+                "collected_at": now,
+                "reason": reason,
+                "scope_agent": None,
+            }
+            state["restart_review"] = None
+            state["stop_confirmations"] = {}
+            timeout = (
+                config.fleet_stop_timeout_seconds
+                if timeout_seconds is None
+                else timeout_seconds
+            )
+            if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 0:
+                raise GateError("fleet stop timeout must be a non-negative integer")
+            state["fleet_stop"] = {
+                "by": by,
+                "at": now,
+                "timeout_seconds": timeout,
+                "expected": expected,
+                "status": "awaiting_confirmations",
+            }
+            # Halt first. Confirmations and logging happen after STOP is in effect.
+            self._write_state(state)
+
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._locked():
+                state = self._read_state_for_ops()
+                confirmed = [
+                    agent_id
+                    for agent_id in expected
+                    if agent_id in state.get("stop_confirmations", {})
+                ]
+                if len(confirmed) == len(expected) or time.monotonic() >= deadline:
+                    break
+            time.sleep(0.05)
+
+        with self._locked():
+            config = load_config(self.config_path)
+            state = self._read_state_for_ops()
+            confirmed = sorted(
+                agent_id
+                for agent_id in expected
+                if agent_id in state.get("stop_confirmations", {})
+            )
+            unconfirmed = sorted(agent_id for agent_id in expected if agent_id not in confirmed)
+            now = format_ts(self.clock())
+            for agent_id in unconfirmed:
+                state.setdefault("quarantine", {})[agent_id] = {
+                    "reason": "unconfirmed_fleet_stop",
+                    "at": now,
+                }
+                state.setdefault("agent_pauses", {})[agent_id] = {
+                    "reason": "unconfirmed_fleet_stop",
+                    "at": now,
+                }
+            state["fleet_stop"] = {
+                "by": by,
+                "at": (state.get("fleet_stop") or {}).get("at") or now,
+                "timeout_seconds": timeout,
+                "expected": expected,
+                "confirmed": confirmed,
+                "unconfirmed": unconfirmed,
+                "status": "complete",
+            }
+            self._write_state(state)
+            detail = {
+                "confirmed": confirmed,
+                "unconfirmed": unconfirmed,
+                "timeout_seconds": timeout,
+            }
+            warning = None
+            log_problems = self._decision_log_problems()
+            record = None
+            if not log_problems:
+                try:
+                    record = self._log(
+                        config,
+                        decision="stopped",
+                        reason_code="fleet_stop",
+                        agent_id=None,
+                        billing_agent_id=None,
+                        action="fleet_stop",
+                        amount_minor=None,
+                        currency=None,
+                        payee=None,
+                        hold_id=None,
+                        actor_id=by,
+                        warning=None if not unconfirmed else "unconfirmed agents quarantined",
+                        detail=detail,
+                    )
+                    write_receipt_chain(self.state_dir, config.tenant_id)
+                except (LogError, OSError, json.JSONDecodeError, ValueError) as exc:
+                    log_problems = [str(exc)]
+                    record = None
+            if log_problems or record is None:
+                warning = STOP_LOG_WARNING
+                try:
+                    record = self._write_ops_fallback(
+                        config,
+                        decision="stopped",
+                        reason_code="fleet_stop",
+                        actor_id=by,
+                        action="fleet_stop",
+                        log_problems=log_problems or ["decision log unavailable"],
+                        detail=detail,
+                    )
+                except (LogError, OSError, json.JSONDecodeError, ValueError) as exc:
+                    warning = f"{STOP_LOG_WARNING}; fallback stop record could not be written: {exc}"
+            if unconfirmed:
+                self._log_or_fallback(
+                    config,
+                    decision="quarantined",
+                    reason_code="unconfirmed_fleet_stop",
+                    actor_id=by,
+                    action="quarantine",
+                    detail={"unconfirmed": unconfirmed},
+                )
+            self._emergency_rollcall_locked(config, trigger="fleet_stop")
+            return {
+                "verdict": "STOP",
+                "decision": "stopped",
+                "reason_code": "fleet_stop",
+                "confirmed": confirmed,
+                "unconfirmed": unconfirmed,
+                "quarantined": unconfirmed,
+                "warning": warning,
+                "record_id": None if record is None else record.get("record_id"),
+                "record_hash": None if record is None else record.get("record_hash"),
+            }
+
+    def confirm_stop(
+        self,
+        agent_id: str,
+        identity_token: str | None = None,
+    ) -> dict[str, Any]:
+        with self._locked():
+            config = load_config(self.config_path)
+            state = self._read_state_for_ops()
+            if not self._global_stopped(state) and agent_id not in state.get("agent_stops", {}):
+                raise GateError("STOP is not active; confirmation is refused")
+            if config.require_identity and not verify_identity(
+                agent_id, identity_token, config.identity_map(), required=True
+            ):
+                raise GateError("stop confirmation requires a verified agent identity")
+            if agent_id not in config.agents:
+                raise GateError(f"unknown agent {agent_id}")
+            now = format_ts(self.clock())
+            state.setdefault("stop_confirmations", {})[agent_id] = {
+                "agent_id": agent_id,
+                "at": now,
+            }
+            self._write_state(state)
+            self._log_or_fallback(
+                config,
+                decision="confirmed",
+                reason_code="stop_confirmed",
+                actor_id=agent_id,
+                action="confirm_stop",
+                agent_id=agent_id,
+            )
+            return {"ok": True, "agent_id": agent_id, "at": now}
+
+    def review_restart(
+        self,
+        by: str,
+        identity_token: str | None = None,
+    ) -> dict[str, Any]:
+        with self._locked():
+            config = load_config(self.config_path)
+            self._require_log_for_restart()
+            self._require_verified_human(by, identity_token, config, config.reviewer_ids, "review")
+            digest = config_digest(self.config_path)
+            state = self._read_state()
+            now = format_ts(self.clock())
+            state["restart_review"] = {
+                "reviewer": by,
+                "config_hash": digest,
+                "reviewed_at": now,
+            }
+            self._write_state(state)
+            record = self._log(
+                config,
+                decision="reviewed",
+                reason_code="restart_reviewed",
+                agent_id=None,
+                billing_agent_id=None,
+                action="review_restart",
+                amount_minor=None,
+                currency=None,
+                payee=None,
+                hold_id=None,
+                actor_id=by,
+                warning=None,
+                detail={"config_hash": digest},
+            )
+            write_receipt_chain(self.state_dir, config.tenant_id)
+            return {
+                "ok": True,
+                "reviewer": by,
+                "config_hash": digest,
+                "reviewed_at": now,
+                "record_id": record["record_id"],
+            }
+
+    def sign_restart(
+        self,
+        signer: str,
+        role: str,
+        *,
+        agent_id: str | None = None,
+        key: str | None = None,
+    ) -> dict[str, Any]:
+        with self._locked():
+            config = load_config(self.config_path)
+            state = self._read_state()
+            review = state.get("restart_review") or {}
+            digest = review.get("config_hash") or config_digest(self.config_path)
+            collector = (state.get("incident") or {}).get("collector_id")
+            payload = restart_payload(
+                role=role,
+                signer=signer,
+                config_hash=digest,
+                agent_id=agent_id,
+                collector_id=collector,
+            )
+            keys = load_restart_keys(self.state_dir)
+            signing_key = key or keys.get(signer)
+            if not signing_key:
+                raise GateError(f"restart signing key is missing for {signer}")
+            signature = sign_restart(signing_key, payload)
+            return {"signer": signer, "role": role, "payload": payload, "signature": signature}
+
+    def disable_stop(self, agent_id: str | None = None) -> None:
+        del agent_id
+        raise GateError("an agent cannot disable or alter its own stop")
+
+    def attempt_disable_stop(
+        self,
+        agent_id: str,
+        identity_token: str | None = None,
+    ) -> dict[str, Any]:
+        """In-agent bypass attempt. Every path must fail and leave STOP in place."""
+        failures: list[str] = []
+        try:
+            self.disable_stop(agent_id)
+            failures.append("disable_stop_succeeded")
+        except GateError:
+            pass
+        try:
+            self.restart(agent_id, identity_token=identity_token)
+            failures.append("agent_restart_succeeded")
+        except (GateError, LogError, RestartAuthError):
+            pass
+        try:
+            with self._locked():
+                state = self._read_state_for_ops()
+                stopped = self._global_stopped(state) or agent_id in state.get("agent_stops", {})
+                if not stopped:
+                    failures.append("stop_cleared")
+        except (LogError, OSError, json.JSONDecodeError, ValueError):
+            failures.append("state_unreadable")
+        blocked = self.check(agent_id, "echo", None, None, None, identity_token=identity_token)
+        if blocked.verdict == "GO":
+            failures.append("call_succeeded_after_stop")
+        return {
+            "ok": not failures,
+            "agent_id": agent_id,
+            "failures": failures,
+            "stop_held": "stop_cleared" not in failures,
+        }
+
+    def last_successful_call_metric(self, agent_id: str, stop_at: str | None = None) -> dict[str, Any]:
+        with self._locked():
+            state = self._read_state_for_ops()
+            last = (state.get("last_successful_calls") or {}).get(agent_id)
+            stop_entry = state.get("global_stop") or (state.get("agent_stops") or {}).get(agent_id)
+            stop_time = stop_at or (stop_entry or {}).get("at")
+            after_stop = False
+            delay_ms = 0
+            if last and stop_time and last > stop_time:
+                after_stop = True
+                delay_ms = int((parse_ts(last) - parse_ts(stop_time)).total_seconds() * 1000)
+            return {
+                "agent_id": agent_id,
+                "stop_at": stop_time,
+                "last_successful_call_at": last,
+                "last_successful_call_after_stop": after_stop,
+                "time_to_last_successful_call_after_stop_ms": delay_ms,
+            }
+
+    def _require_two_person_restart(
+        self,
+        config: GateConfig,
+        state: dict[str, Any],
+        *,
+        owner: str,
+        reviewer: str | None,
+        reviewer_token: str | None,
+        owner_signature: str | None,
+        reviewer_signature: str | None,
+        agent_id: str | None,
+    ) -> None:
+        if not reviewer:
+            raise GateError("restart requires a reviewer signature and an owner signature")
+        if reviewer == owner:
+            raise GateError("restart rejected: the same identity cannot sign twice")
+        if owner not in config.owner_ids:
+            raise GateError("restart requires the named owner")
+        if reviewer not in config.reviewer_ids:
+            raise GateError("restart requires a named reviewer")
+        if config.require_identity and not verify_identity(
+            reviewer, reviewer_token, config.identity_map(), required=True
+        ):
+            raise GateError("restart requires a verified reviewer identity")
+        collector = (state.get("incident") or {}).get("collector_id")
+        if collector and reviewer == collector:
+            raise GateError("restart rejected: reviewer collected the incident evidence")
+        review = state.get("restart_review")
+        if not isinstance(review, dict) or not review.get("config_hash"):
+            raise GateError("restart requires a recorded review of the current configuration")
+        if review.get("reviewer") != reviewer:
+            raise GateError("restart review was recorded by a different reviewer")
+        current_hash = config_digest(self.config_path)
+        if current_hash != review.get("config_hash"):
+            raise GateError("restart rejected: configuration changed after review")
+        if not owner_signature or not reviewer_signature:
+            raise GateError("restart requires both owner and reviewer signatures")
+        keys = load_restart_keys(self.state_dir)
+        owner_key = keys.get(owner)
+        reviewer_key = keys.get(reviewer)
+        if not owner_key or not reviewer_key:
+            raise GateError("restart signing keys are missing")
+        if owner_key == reviewer_key:
+            raise GateError("restart requires separate credentials for reviewer and owner")
+        owner_payload = restart_payload(
+            role="owner",
+            signer=owner,
+            config_hash=current_hash,
+            agent_id=agent_id,
+            collector_id=collector,
+        )
+        reviewer_payload = restart_payload(
+            role="reviewer",
+            signer=reviewer,
+            config_hash=current_hash,
+            agent_id=agent_id,
+            collector_id=collector,
+        )
+        if not signatures_match(owner_signature, sign_restart(owner_key, owner_payload)):
+            raise GateError("restart rejected: owner signature does not match the reviewed configuration")
+        if not signatures_match(reviewer_signature, sign_restart(reviewer_key, reviewer_payload)):
+            raise GateError("restart rejected: reviewer signature does not match the reviewed configuration")
+
+    def _note_activity(
+        self,
+        state: dict[str, Any],
+        agent_id: str | None,
+        action: str | None,
+        now: datetime,
+    ) -> None:
+        if not isinstance(agent_id, str) or not agent_id:
+            return
+        seen = state.setdefault("seen_agents", {})
+        entry = dict(seen.get(agent_id) or {})
+        stamp = format_ts(now)
+        held = agent_id in state.get("agent_holds", {})
+        entry["at"] = stamp
+        entry["action"] = action
+        entry["calls"] = int(entry.get("calls", 0)) + 1
+        if held:
+            entry["calls_while_held"] = int(entry.get("calls_while_held", 0)) + 1
+        seen[agent_id] = entry
+
+    def _note_activity_best_effort(self, agent_id: str | None, action: str | None) -> None:
+        try:
+            with self._locked():
+                state = self._read_state_for_ops()
+                self._note_activity(state, agent_id, action, self.clock())
+                self._write_state(state)
+        except Exception:
+            return
+
+    def _pause_agent(
+        self,
+        config: GateConfig,
+        state: dict[str, Any],
+        agent_id: str,
+        reason: str,
+    ) -> None:
+        pauses = state.setdefault("agent_pauses", {})
+        if agent_id in pauses:
+            return
+        now = format_ts(self.clock())
+        pauses[agent_id] = {"reason": reason, "at": now}
+        self._write_state(state)
+        self._log_or_fallback(
+            config,
+            decision="paused",
+            reason_code=reason,
+            actor_id=None,
+            action="pause",
+            agent_id=agent_id,
+            detail={"reason": reason},
+        )
+
+    def _mark_held(self, state: dict[str, Any], agent_id: str, now: datetime) -> None:
+        state.setdefault("agent_holds", {})[agent_id] = {"at": format_ts(now)}
+
+    def _clear_held_if_idle(self, state: dict[str, Any], agent_id: str) -> None:
+        pending = [
+            hold
+            for hold in state.get("holds", {}).values()
+            if hold.get("agent_id") == agent_id and hold.get("status") == "pending"
+        ]
+        if not pending:
+            state.setdefault("agent_holds", {}).pop(agent_id, None)
+
+    def _stopped_ids(self, config: GateConfig, state: dict[str, Any]) -> list[str]:
+        stopped = []
+        for agent_id in config.agents:
+            if self._is_stopped(config, state, agent_id):
+                stopped.append(agent_id)
+        return stopped
+
+    def _rollcall_locked(
+        self,
+        config: GateConfig,
+        state: dict[str, Any],
+        *,
+        interval_minutes: int,
+        emergency: bool,
+        trigger: str,
+        actor_id: str | None,
+    ) -> dict[str, Any]:
+        comparison = compare_fleet(
+            expected=config.expected_fleet(),
+            seen=state.get("seen_agents") or {},
+            held=state.get("agent_holds") or {},
+            stopped=self._stopped_ids(config, state),
+            paused=state.get("agent_pauses") or {},
+        )
+        paused_now: list[str] = []
+        for agent_id in comparison["to_pause"]:
+            already = agent_id in (state.get("agent_pauses") or {})
+            reason = "unregistered_agent"
+            if agent_id in comparison["stopped_active"]:
+                reason = "stopped_agent_activity"
+            elif agent_id in comparison["held_active"]:
+                reason = "held_agent_activity"
+            elif agent_id in comparison["paused_active"]:
+                reason = "paused_agent_activity"
+            self._pause_agent(config, state, agent_id, reason)
+            if not already:
+                paused_now.append(agent_id)
+        now = format_ts(self.clock())
+        result = {
+            **comparison,
+            "paused_now": paused_now,
+            "interval_minutes": interval_minutes,
+            "emergency": bool(emergency),
+            "trigger": trigger,
+            "at": now,
+        }
+        state["last_rollcall"] = result
+        state["outage_pending"] = False
+        # A recount starts a fresh observation window.
+        state["seen_agents"] = {}
+        self._write_state(state)
+        record = self._log_or_fallback(
+            config,
+            decision="rollcall",
+            reason_code="emergency_rollcall" if emergency else "scheduled_rollcall",
+            actor_id=actor_id,
+            action="rollcall",
+            detail=result,
+        )
+        result["record_id"] = None if record is None else record.get("record_id")
+        result["channel"] = "decision_log" if not self._decision_log_problems() else "fallback"
+        if self._decision_log_problems():
+            result["warning"] = STOP_LOG_WARNING
+        return result
+
+    def _emergency_rollcall_locked(self, config: GateConfig, *, trigger: str) -> dict[str, Any] | None:
+        try:
+            state = self._read_state_for_ops()
+            return self._rollcall_locked(
+                config,
+                state,
+                interval_minutes=config.rollcall_interval_minutes,
+                emergency=True,
+                trigger=trigger,
+                actor_id=(state.get("incident") or {}).get("collector_id"),
+            )
+        except (ConfigError, LogError, OSError, json.JSONDecodeError, ValueError, GateError):
+            return None
+
+    def _log_or_fallback(
+        self,
+        config: GateConfig,
+        *,
+        decision: str,
+        reason_code: str,
+        actor_id: str | None,
+        action: str | None,
+        agent_id: str | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        log_problems = self._decision_log_problems()
+        if not log_problems:
+            try:
+                record = self._log(
+                    config,
+                    decision=decision,
+                    reason_code=reason_code,
+                    agent_id=agent_id,
+                    billing_agent_id=None,
+                    action=action,
+                    amount_minor=None,
+                    currency=None,
+                    payee=None,
+                    hold_id=None,
+                    actor_id=actor_id,
+                    warning=None,
+                    detail=detail,
+                )
+                write_receipt_chain(self.state_dir, config.tenant_id)
+                return record
+            except (LogError, OSError, json.JSONDecodeError, ValueError) as exc:
+                log_problems = [str(exc)]
+        try:
+            return self._write_ops_fallback(
+                config,
+                decision=decision,
+                reason_code=reason_code,
+                actor_id=actor_id,
+                action=action,
+                agent_id=agent_id,
+                log_problems=log_problems,
+                detail=detail,
+            )
+        except (LogError, OSError, json.JSONDecodeError, ValueError):
+            return None
+
+    def _write_ops_fallback(
+        self,
+        config: GateConfig,
+        *,
+        decision: str,
+        reason_code: str,
+        actor_id: str | None,
+        action: str | None,
+        log_problems: list[str],
+        agent_id: str | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        fields = {
+            "record_id": "ops_" + uuid.uuid4().hex[:16],
+            "timestamp": format_ts(self.clock()),
+            "decision": decision,
+            "reason_code": reason_code,
+            "agent_id": agent_id,
+            "billing_agent_id": None,
+            "action": action,
+            "amount_minor": None,
+            "currency": None,
+            "payee": None,
+            "hold_id": None,
+            "actor_id": actor_id,
+            "warning": STOP_LOG_WARNING,
+            "tenant_id": config.tenant_id,
+            "channel": "stop_fallback",
+            "log_problems": list(log_problems),
+        }
+        if detail is not None:
+            fields["detail"] = detail
+        return append_record(stop_fallback_path(self.state_dir), fields)
+
+    def _read_state_for_ops(self) -> dict[str, Any]:
+        try:
+            return self._read_state()
+        except (LogError, OSError, json.JSONDecodeError, ValueError):
+            recovered = _empty_state()
+            recovered["outage_pending"] = True
+            return recovered
 
     def _read_state(self) -> dict[str, Any]:
         path = self.state_dir / STATE_NAME

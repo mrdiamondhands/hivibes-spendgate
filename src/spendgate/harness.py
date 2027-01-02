@@ -219,12 +219,21 @@ class SafetyHarness:
         agent_id: str | None = None,
         identity_token: str | None = None,
         claimed_origin: str | None = None,
+        *,
+        reviewer: str | None = None,
+        reviewer_token: str | None = None,
+        owner_signature: str | None = None,
+        reviewer_signature: str | None = None,
     ) -> Decision:
         return self.gate.restart(
             by,
             agent_id=agent_id,
             identity_token=identity_token,
             claimed_origin=claimed_origin,
+            reviewer=reviewer,
+            reviewer_token=reviewer_token,
+            owner_signature=owner_signature,
+            reviewer_signature=reviewer_signature,
         )
 
     def _lane_granted(self, agent_id: str, tool: str) -> bool:

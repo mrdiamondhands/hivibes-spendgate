@@ -30,7 +30,10 @@ class ExampleConfigIdentityTests(unittest.TestCase):
         data = json.loads(bundled.read_text(encoding="utf-8"))
         self.assertIs(data["require_identity"], True)
         self.assertIn("spendgate init", data["_comment_identity"])
-        self.assertEqual(set(data["identity_hashes"]), {"owner", "backup", "buyer", "buyer-helper"})
+        self.assertEqual(
+            set(data["identity_hashes"]),
+            {"owner", "backup", "buyer", "buyer-helper", "reviewer"},
+        )
         with self.assertRaises(ConfigError) as caught:
             load_config(bundled)
         self.assertIn("placeholder", str(caught.exception))

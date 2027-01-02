@@ -33,6 +33,8 @@ def write_config(path: Path, **overrides: object) -> Path:
     # Unit tests supply their own identity hashes or opt out explicitly.
     data["identity_hashes"] = {}
     data.update(overrides)
+    if "fleet_register" not in overrides:
+        data["fleet_register"] = list((data.get("agents") or {}).keys())
     if "require_identity" not in overrides:
         # Explicit opt-out for unit tests that do not exercise identity.
         # Production configs that omit require_identity now require identity.
@@ -53,3 +55,26 @@ def allow_known(gate: SpendGate, amount: int = 100, agent: str = "buyer") -> Non
     decision = gate.check(agent, "pay", amount, "USD", "office-supplies")
     if decision.verdict != "GO":
         raise AssertionError(decision)
+
+
+def two_person_restart(
+    gate: SpendGate,
+    *,
+    owner: str = "owner",
+    reviewer: str = "reviewer",
+    owner_token: str | None = None,
+    reviewer_token: str | None = None,
+    agent_id: str | None = None,
+):
+    gate.review_restart(reviewer, identity_token=reviewer_token)
+    owner_sig = gate.sign_restart(owner, "owner", agent_id=agent_id)["signature"]
+    reviewer_sig = gate.sign_restart(reviewer, "reviewer", agent_id=agent_id)["signature"]
+    return gate.restart(
+        owner,
+        agent_id=agent_id,
+        identity_token=owner_token,
+        reviewer=reviewer,
+        reviewer_token=reviewer_token,
+        owner_signature=owner_sig,
+        reviewer_signature=reviewer_sig,
+    )

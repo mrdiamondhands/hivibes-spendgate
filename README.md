@@ -26,8 +26,10 @@ The distributable package name is `hivibes-spendgate`. The import name remains `
 2. **Least privilege by default.** Unknown tools are denied. Only tools listed in config can run.
 3. **Identity, not sender labels.** An approval or spend request is judged from a verified token. A claim that the sender is inside the team, outside the team, or named `owner` never grants trust by itself.
 4. **Human approval before money moves.** A new payee, or an amount above the threshold, is held. An approval code works once and then expires.
-5. **Two-way STOP that fails closed.** STOP halts the agent and cancels queued work. Only a named owner can restart. Jobs in the urgent lane can keep running under the urgent cap. The operator grants that lane in config (`urgent_lane_agent_ids` or `urgent_lane_tools`); a caller's own urgent flag grants nothing. Loop caps stop runaway identical calls and excess steps. Stop never depends on the log: a damaged, missing, unreadable, unwritable, or truncated decision log does not block STOP.
+5. **Two-way STOP that fails closed.** STOP halts the agent and cancels queued work. Restart needs two distinct signers: a reviewer and the owner. The owner is the only restart authority. Jobs in the urgent lane can keep running under the urgent cap. The operator grants that lane in config (`urgent_lane_agent_ids` or `urgent_lane_tools`); a caller's own urgent flag grants nothing. Loop caps stop runaway identical calls and excess steps. Stop never depends on the log: a damaged, missing, unreadable, unwritable, or truncated decision log does not block STOP.
 6. **Receipts.** Every decision is appended to a SHA-256 hash chain. `spendgate verify` checks the chain. If STOP cannot write the main log, the stop event goes to `stop-fallback.jsonl`.
+7. **Fleet roll call.** `spendgate rollcall` compares the register of expected agents with the agents actually seen. The scheduled interval is 15 to 60 minutes. An emergency recount runs after any stop or outage.
+8. **Fleet-wide stop with confirmation.** `spendgate fleet-stop` stops every registered agent and waits for each agent to confirm. Unconfirmed agents are quarantined.
 
 Helper agents inherit the parent's caps, approval rules, and STOP.
 
@@ -126,6 +128,12 @@ python3 -m ksdrill stop-test-damaged-log --workspace ksdrill-stop-damaged
 
 That command damages the decision log, presses STOP, checks that later work stays blocked, and checks that restart stays blocked until human review.
 
+```bash
+python3 -m ksdrill lockdown --workspace .ksdrill-lockdown
+```
+
+`lockdown` runs a timed fleet-wide stop against local test agents, records time to stop and confirmations, checks that no queued task ran after the stop, checks that an agent cannot disable its own stop, and writes a sealed drill record.
+
 ## Hosted vs self-hosted
 
 | | Self-hosted (this library) | Hosted |
@@ -161,7 +169,14 @@ python3 -m spendgate decline HOLD_ID --by owner --token "$OWNER_TOKEN"
 
 python3 -m spendgate stop --by owner --token "$OWNER_TOKEN"
 python3 -m spendgate stop --by backup --token "$BACKUP_TOKEN"
-python3 -m spendgate restart --by owner --token "$OWNER_TOKEN"
+python3 -m spendgate fleet-stop --by owner --token "$OWNER_TOKEN" --timeout 5
+python3 -m spendgate confirm-stop --agent buyer --token "$BUYER_TOKEN"
+python3 -m spendgate rollcall --interval-minutes 15
+python3 -m spendgate rollcall --emergency
+
+python3 -m spendgate review-restart --by reviewer --token "$REVIEWER_TOKEN"
+python3 -m spendgate restart --by owner --token "$OWNER_TOKEN" \
+  --reviewer reviewer --reviewer-token "$REVIEWER_TOKEN"
 
 python3 -m spendgate verify
 python3 -m spendgate export-receipts
@@ -171,13 +186,17 @@ Exit codes for `check`: `0` GO, `10` ASK_HUMAN, `20` STOP.
 
 A healthy `stop` returns `0`. If STOP takes effect but the decision log is damaged, missing, unreadable, or unwritable, `stop` prints a warning and returns `21`. Restart stays blocked until a human reviews a missing or damaged log, or a fallback stop record.
 
+Restart needs a recorded review, a reviewer HMAC signature, and an owner HMAC signature. The signatures bind to the hash of the configuration that was reviewed. The same identity cannot sign twice. The reviewer cannot be the identity that collected the incident evidence on stop. `spendgate init` writes separate restart keys to `.spendgate/restart-keys.json` (mode 0600).
+
+`fleet-stop` returns `22` if any registered agent did not confirm before the timeout.
+
 `--claimed-origin internal` or `--claimed-origin external` is accepted and ignored.
 
 ## Related packages
 
 `action-refusal-log/` is a separate append-only log of actions an agent took, refused, or was blocked from taking.
 
-`ksdrill/` runs the local STOP drill, the recorded stop test, and a STOP test under a damaged decision log.
+`ksdrill/` runs the local STOP drill, the recorded stop test, a STOP test under a damaged decision log, and a timed fleet lockdown drill.
 
 `dispute-case-file/` assembles one dispute into a hash-chained case file. It is not legal advice, not arbitration, and makes no rulings.
 
@@ -207,3 +226,10 @@ MIT License. Copyright (c) 2026-2027 Hi Vibes LLC. See `LICENSE`.
 - A damaged, missing, unreadable, unwritable, or truncated decision log does not block STOP.
 - If the main log cannot take the stop event, spendgate appends a hash-chained record to `.spendgate/stop-fallback.jsonl` (or the configured state directory), returns a warning, and the CLI exits `21`.
 - Restart and later spend checks stay fail-closed. A missing or damaged log blocks restart until human review. A fallback stop record also blocks restart until human review.
+
+## Corrections-grade fleet controls (Unreleased)
+
+- `rollcall` compares the fleet register with agents actually seen, on a 15 to 60 minute interval, and runs an emergency recount after stop or outage.
+- `fleet-stop` stops every registered agent, collects confirmations, and quarantines agents that do not confirm.
+- Restart requires two distinct HMAC signatures, from a reviewer and the owner, bound to the reviewed configuration hash.
+- `ksdrill lockdown` times a fleet-wide stop drill and seals the record.
